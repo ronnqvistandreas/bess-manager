@@ -29,6 +29,7 @@ from loguru import logger
 from settings_store import VALID_PLATFORMS
 
 from core.bess import time_utils
+from core.bess.debug_data_exporter import omit_redacted_secret_updates, redact_secrets
 from core.bess.health_check import run_system_health_checks
 from core.bess.settings import BatterySettings as _BatterySettings
 from core.bess.time_utils import get_period_count
@@ -194,7 +195,7 @@ async def get_settings():
         data.pop("sensors", None)
         result = convert_keys_to_camel_case(data)
         result["sensors"] = bess_controller.settings_store.data.get("sensors", {})
-        return result
+        return redact_secrets(result)
     except Exception as e:
         logger.error(f"Error getting settings: {e}")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -223,6 +224,7 @@ async def patch_settings(updates: dict):
                 snake_data = section_data
             else:
                 snake_data = convert_keys_to_snake_case(section_data)
+                snake_data = omit_redacted_secret_updates(snake_data)
 
             # Validate before persisting — sensors need entity ID format checked first.
             if store_key == "sensors":

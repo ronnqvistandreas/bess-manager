@@ -73,7 +73,8 @@ _SECRET_KEY_FRAGMENTS = (
     "private_key",
     "client_id",
 )
-_REDACTED = "<redacted>"
+REDACTED_SECRET = "<redacted>"
+_REDACTED = REDACTED_SECRET
 
 # Per-domain allowlist applied to the `data` and `options` dicts of a HA
 # config entry. Only keys here are kept verbatim; everything else is dropped.
@@ -139,6 +140,29 @@ def _redact_secrets(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_redact_secrets(v) for v in obj]
     return obj
+
+
+def redact_secrets(obj: Any) -> Any:
+    """Public wrapper for settings/API responses that must hide credentials."""
+    return _redact_secrets(obj)
+
+
+def omit_redacted_secret_updates(updates: Any) -> Any:
+    """Remove secret fields sent back as the redaction placeholder after GET.
+
+    Lets clients PATCH a section without overwriting stored credentials when
+    the user did not edit the masked fields.
+    """
+    if isinstance(updates, dict):
+        result: dict[str, Any] = {}
+        for key, value in updates.items():
+            if _is_secret_key(key) and value == _REDACTED:
+                continue
+            result[key] = omit_redacted_secret_updates(value)
+        return result
+    if isinstance(updates, list):
+        return [omit_redacted_secret_updates(v) for v in updates]
+    return updates
 
 
 def _redact_identifier_value(value: Any) -> str:

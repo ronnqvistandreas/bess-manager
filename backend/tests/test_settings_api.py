@@ -167,10 +167,51 @@ class TestGetSettings:
         assert "totalCapacity" in battery
         assert "total_capacity" not in battery
 
+    def test_ai_analyst_secrets_redacted_in_response(self, mock_controller):
+        mock_controller.settings_store.data["ai_analyst"] = {
+            "provider": "google",
+            "google": {"api_key": "google-secret-key", "model": "gemini-test"},
+            "copilot": {"github_token": "ghp_live_token", "model": "gpt-test"},
+        }
+        resp = _client.get("/api/settings")
+        ai = resp.json()["aiAnalyst"]
+        assert ai["google"]["apiKey"] == "<redacted>"
+        assert ai["copilot"]["githubToken"] == "<redacted>"
+        assert "google-secret-key" not in resp.text
+        assert "ghp_live_token" not in resp.text
+
 
 # ===========================================================================
 # PATCH /api/settings — routing and conversion
 # ===========================================================================
+
+
+class TestPatchSettingsSecretRoundTrip:
+    """Masked credentials from GET must not overwrite stored secrets on PATCH."""
+
+    def test_ai_analyst_redacted_tokens_not_persisted(self, mock_controller):
+        mock_controller.settings_store.data["ai_analyst"] = {
+            "provider": "google",
+            "google": {"api_key": "google-secret-key", "model": "gemini-test"},
+            "copilot": {"github_token": "ghp_live_token"},
+        }
+        _client.patch(
+            "/api/settings",
+            json={
+                "aiAnalyst": {
+                    "provider": "google",
+                    "google": {
+                        "apiKey": "<redacted>",
+                        "model": "gemini-new",
+                    },
+                    "copilot": {"githubToken": "<redacted>"},
+                }
+            },
+        )
+        stored = mock_controller.settings_store.data["ai_analyst"]
+        assert stored["google"]["api_key"] == "google-secret-key"
+        assert stored["google"]["model"] == "gemini-new"
+        assert stored["copilot"]["github_token"] == "ghp_live_token"
 
 
 class TestPatchSettingsSectionRouting:
