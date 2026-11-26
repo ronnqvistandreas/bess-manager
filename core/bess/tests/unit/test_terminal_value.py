@@ -147,3 +147,184 @@ class TestTerminalValueDoesNotOverride:
         assert (
             total_discharge > 0
         ), "Optimizer should still export when sell price exceeds terminal value + cycle cost"
+
+
+# Nordpool base prices (SE2) for 2026-11-26, 96 quarter-hours — from production debug export
+_NORDPOOL_BASE_2026_11_26 = [
+    1.03027,
+    1.64971,
+    2.02124,
+    2.02157,
+    1.62029,
+    1.67362,
+    1.75323,
+    1.97644,
+    1.61951,
+    1.67329,
+    1.78826,
+    1.8801,
+    1.6734,
+    1.6734,
+    1.6734,
+    1.8078,
+    1.32893,
+    1.61333,
+    1.87943,
+    2.21234,
+    1.81756,
+    2.20459,
+    2.34774,
+    2.38468,
+    2.20919,
+    2.27106,
+    2.5705,
+    2.74038,
+    3.11068,
+    3.36836,
+    3.5471,
+    3.91762,
+    3.59302,
+    3.85351,
+    3.88832,
+    3.79333,
+    3.82218,
+    3.82982,
+    3.86171,
+    3.69228,
+    3.8406,
+    3.7025,
+    3.69419,
+    3.60616,
+    3.75976,
+    3.62491,
+    3.6239,
+    3.62951,
+    3.63053,
+    3.59302,
+    3.58494,
+    3.93424,
+    3.66028,
+    3.72473,
+    3.89146,
+    3.88237,
+    3.67184,
+    3.80613,
+    3.86609,
+    3.92907,
+    3.51623,
+    3.67802,
+    3.88248,
+    3.94547,
+    3.45021,
+    3.8315,
+    3.85418,
+    3.90415,
+    3.83779,
+    3.76459,
+    3.53385,
+    3.40541,
+    3.84666,
+    3.56709,
+    3.60279,
+    3.5379,
+    3.59808,
+    3.27685,
+    3.27202,
+    3.12179,
+    3.04915,
+    2.85086,
+    2.57028,
+    2.29946,
+    3.09507,
+    2.96056,
+    2.77833,
+    2.48214,
+    2.79248,
+    2.59184,
+    2.42196,
+    2.08894,
+    2.34112,
+    2.10309,
+    1.9761,
+    1.87404,
+]
+
+
+class TestTerminalValueProfitabilityGate:
+    """End-of-horizon terminal value must count toward the profitability gate."""
+
+    def test_gate_accepts_plan_when_horizon_inventory_has_value(self):
+        """Regression: 2026-11-26 prices rejected all-day IDLE despite positive net value."""
+        markup_rate = 0.096
+        vat_multiplier = 1.25
+        additional_costs = 0.7138
+        tax_reduction = 0.012
+        buy_prices = [
+            (p + markup_rate) * vat_multiplier + additional_costs
+            for p in _NORDPOOL_BASE_2026_11_26
+        ]
+        sell_prices = [p + tax_reduction for p in _NORDPOOL_BASE_2026_11_26]
+        terminal_value_per_kwh = 4.388
+
+        settings = BatterySettings(
+            total_capacity=20.0,
+            min_soc=10,
+            max_soc=100,
+            max_charge_power_kw=15.0,
+            max_discharge_power_kw=15.0,
+            charging_power_rate=40.0,
+            cycle_cost_per_kwh=0.35,
+            min_action_profit_threshold=0.0,
+            efficiency_charge=0.97,
+            efficiency_discharge=0.95,
+            standby_loss_kw=0.3,
+        )
+
+        result = optimize_battery_schedule(
+            buy_price=buy_prices,
+            sell_price=sell_prices,
+            home_consumption=[0.175] * 96,
+            solar_production=[0.0] * 96,
+            initial_soe=2.0,
+            initial_cost_basis=0.35,
+            battery_settings=settings,
+            period_duration_hours=0.25,
+            terminal_value_per_kwh=terminal_value_per_kwh,
+        )
+
+        assert (
+            result.economic_summary.total_charged > 10.0
+        ), "Profitable overnight arbitrage must not be rejected by the gate"
+
+    def test_gate_ignores_baseline_inventory_at_min_soe(self):
+        """Inventory already at minimum must not inflate the profitability gate."""
+        flat_prices = [2.0] * 96
+        settings = BatterySettings(
+            total_capacity=20.0,
+            min_soc=10,
+            max_soc=100,
+            max_charge_power_kw=15.0,
+            max_discharge_power_kw=15.0,
+            cycle_cost_per_kwh=0.35,
+            min_action_profit_threshold=5.0,
+            efficiency_charge=0.97,
+            efficiency_discharge=0.95,
+        )
+        # Start with usable energy well above minimum (15 kWh above floor)
+        result = optimize_battery_schedule(
+            buy_price=flat_prices,
+            sell_price=[1.5] * 96,
+            home_consumption=[0.175] * 96,
+            solar_production=[0.0] * 96,
+            initial_soe=17.0,
+            battery_settings=settings,
+            period_duration_hours=0.25,
+            terminal_value_per_kwh=4.0,
+        )
+        significant_actions = sum(
+            1
+            for pd in result.period_data
+            if pd.decision.battery_action is not None
+            and abs(pd.decision.battery_action) > 0.1
+        )
+        assert significant_actions == 0

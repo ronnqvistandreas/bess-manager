@@ -1349,6 +1349,14 @@ def optimize_battery_schedule(
     # Calculate savings directly - renamed variables for clarity
     grid_to_battery_solar_savings = total_base_cost - total_optimized_cost
 
+    initial_usable_energy = max(0.0, initial_soe - battery_settings.min_soe_kwh)
+    final_usable_energy = max(0.0, current_soe - battery_settings.min_soe_kwh)
+    usable_energy_delta = final_usable_energy - initial_usable_energy
+    terminal_value_contribution = usable_energy_delta * terminal_value_per_kwh
+    profitability_gate_savings = (
+        grid_to_battery_solar_savings + terminal_value_contribution
+    )
+
     economic_summary = EconomicSummary(
         grid_only_cost=total_base_cost,
         solar_only_cost=total_base_cost,  # Simplified - no solar in this scenario
@@ -1370,6 +1378,13 @@ def optimize_battery_schedule(
         f"Optimized cost: {total_optimized_cost:.2f}, "
         f"Savings: {grid_to_battery_solar_savings:.2f} {currency} ({economic_summary.grid_to_battery_solar_savings_pct:.1f}%)"
     )
+    if terminal_value_contribution != 0.0:
+        logger.info(
+            f"Profitability gate: {terminal_value_contribution:+.2f} {currency} "
+            f"inventory delta ({usable_energy_delta:+.2f} kWh @ "
+            f"{terminal_value_per_kwh:.3f}/{currency}/kWh) -> "
+            f"adjusted savings {profitability_gate_savings:.2f} {currency}"
+        )
 
     # ============================================================================
     # PROFITABILITY GATE: Reject optimization if savings below effective threshold
@@ -1383,12 +1398,14 @@ def optimize_battery_schedule(
     effective_threshold = (
         battery_settings.min_action_profit_threshold * horizon_fraction
     )
-    if grid_to_battery_solar_savings < effective_threshold:
+    if profitability_gate_savings < effective_threshold:
         logger.warning(
-            f"Optimization savings ({grid_to_battery_solar_savings:.2f} {currency}) below "
+            f"Optimization savings ({profitability_gate_savings:.2f} {currency}) below "
             f"effective threshold ({effective_threshold:.2f} {currency}) "
             f"(configured: {battery_settings.min_action_profit_threshold:.2f}, "
-            f"horizon: {horizon}/{total_periods} periods, scale: {horizon_fraction:.2f}). "
+            f"horizon: {horizon}/{total_periods} periods, scale: {horizon_fraction:.2f}, "
+            f"within-horizon: {grid_to_battery_solar_savings:.2f}, "
+            f"terminal inventory: {terminal_value_contribution:.2f}). "
             f"Using all-IDLE schedule instead."
         )
         return _create_idle_schedule(
