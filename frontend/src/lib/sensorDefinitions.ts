@@ -354,6 +354,16 @@ export const INTEGRATIONS: IntegrationDef[] = [
           { key: 'solar_forecast_tomorrow', label: 'Forecast Tomorrow (kWh)', required: false },
         ],
       },
+      {
+        name: 'Panels covered (snow)',
+        sensors: [
+          {
+            key: 'solar_forecast_override',
+            label: 'Override switch (input_boolean)',
+            required: false,
+          },
+        ],
+      },
     ],
   },
   {

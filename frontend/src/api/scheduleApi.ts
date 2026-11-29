@@ -161,6 +161,9 @@ export interface DashboardResponse {
   batterySocFormatted: string;
   batterySoeFormatted: string;
   
+  /** Panels-covered (snow): optimizer plans without solar forecast */
+  solarForecastOverrideActive?: boolean;
+
   // Real-time power data
   realTimePower: {
     // Raw power values in Watts

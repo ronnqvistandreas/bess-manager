@@ -765,6 +765,7 @@ class APIDashboardResponse:
     costAndSavings: APICostAndSavings
     realTimePower: APIRealTimePower
     strategicIntentSummary: dict[str, int]
+    solarForecastOverrideActive: bool = False
 
     @classmethod
     def from_dashboard_data(
@@ -780,6 +781,7 @@ class APIDashboardResponse:
         hourly_data_instances: list | None = None,
         resolution: str = "quarter-hourly",
         tomorrow_data: list[APIDashboardHourlyData] | None = None,
+        solar_forecast_override_active: bool = False,
     ) -> APIDashboardResponse:
         """Create complete dashboard response from internal data."""
 
@@ -889,6 +891,7 @@ class APIDashboardResponse:
             costAndSavings=cost_and_savings,
             realTimePower=real_time_power,
             strategicIntentSummary=strategic_summary,
+            solarForecastOverrideActive=solar_forecast_override_active,
         )
 
 

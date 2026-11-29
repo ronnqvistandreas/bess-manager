@@ -69,6 +69,7 @@ export default function DashboardPage({
     predicted_remaining_savings?: number;
     predicted_hours_count?: number;
     batteryCapacity?: number;
+    solarForecastOverrideActive?: boolean;
   }
 
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
@@ -223,6 +224,14 @@ export default function DashboardPage({
               </p>
             </div>
           </div>
+        </div>
+      )}
+
+      {dashboardData?.solarForecastOverrideActive && !isInitializing && (
+        <div className="bg-sky-50 dark:bg-sky-900/20 border-l-4 border-sky-500 p-4 rounded shadow">
+          <p className="text-sm text-sky-800 dark:text-sky-200">
+            Panels covered (snow): planning without solar production until the override is cleared.
+          </p>
         </div>
       )}
 

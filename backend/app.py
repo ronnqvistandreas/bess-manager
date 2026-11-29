@@ -378,6 +378,12 @@ class BESSController:
             misfire_grace_time=30,  # Allow 30 seconds of misfire before warning
         )
 
+        self.scheduler.add_job(
+            self.system.monitor_solar_forecast_override,
+            CronTrigger(minute="*"),
+            misfire_grace_time=30,
+        )
+
         # Give BSM access to the scheduler for one-shot retry jobs
         self.system.set_scheduler(self.scheduler)
 

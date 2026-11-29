@@ -50,6 +50,7 @@ SHARED_SENSOR_KEYS = frozenset(
         "current_l2",
         "current_l3",
         "discharge_inhibit",
+        "solar_forecast_override",
         "weather_entity",
     }
 )
@@ -73,6 +74,7 @@ SHARED_SENSOR_KEYS = frozenset(
         "current_l2",
         "current_l3",
         "discharge_inhibit",
+        "solar_forecast_override",
         "weather_entity",
     }
 )

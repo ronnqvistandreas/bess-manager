@@ -710,6 +710,9 @@ async def get_dashboard_data(
             hourly_data_instances=hourly_dataclass_instances,
             resolution=resolution,
             tomorrow_data=tomorrow_data,
+            solar_forecast_override_active=(
+                bess_controller.system.is_solar_forecast_override_active()
+            ),
         )
 
         logger.debug("Dashboard response created successfully using dataclasses")

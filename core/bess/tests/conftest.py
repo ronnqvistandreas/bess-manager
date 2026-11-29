@@ -212,6 +212,12 @@ class MockHomeAssistantController(HomeAssistantAPIController):
         """Mock discharge inhibit — always inactive in tests."""
         return False
 
+    def get_solar_forecast_override_active(self) -> bool:
+        return False
+
+    def clear_solar_forecast_override(self) -> None:
+        pass
+
     def get_tou_settings(self):
         """Get TOU settings."""
         return self.settings["tou_settings"]

@@ -149,6 +149,14 @@ class BatterySystemManager:
         self._desired_discharge_rate: int = 0  # Rate from schedule before inhibit
         self._last_applied_discharge_rate: int = 0  # Last rate written to inverter
 
+        # Solar forecast override (panels covered / snow) — fixed thresholds
+        self._SOLAR_FORECAST_OVERRIDE_CLEAR_RATIO = 0.5
+        self._SOLAR_FORECAST_OVERRIDE_CLEAR_MINUTES = 30
+
+        # Solar forecast override state
+        self._last_solar_forecast_override_active: bool | None = None
+        self._solar_forecast_override_clear_streak: int = 0
+
         # Prediction caches (populated by _fetch_predictions)
         self._consumption_predictions: list[float] | None = None
         self._solar_predictions: list[float] | None = None
@@ -1658,6 +1666,11 @@ class BatterySystemManager:
 
             optimization_period = period
 
+        if self._solar_forecast_override_effective():
+            override_start = 0 if prepare_next_day else optimization_period
+            for p in range(override_start, period_count):
+                solar_data[p] = 0.0
+
         # Ensure current period has correct SOE
         if not prepare_next_day:
             combined_soe[optimization_period] = current_soe
@@ -2905,6 +2918,84 @@ class BatterySystemManager:
 
         self.controller.set_discharging_power_rate(target_rate)
         self._last_applied_discharge_rate = target_rate
+
+    def is_solar_forecast_override_active(self) -> bool:
+        """Return True when panels-covered override is on and solar forecast is configured."""
+        return self._solar_forecast_override_effective()
+
+    def _solar_forecast_override_effective(self) -> bool:
+        if not self._controller.sensors.get("solar_forecast_today"):
+            return False
+        if not self._controller.sensors.get("solar_forecast_override"):
+            return False
+        return self._controller.get_solar_forecast_override_active()
+
+    def _solar_forecast_period_expected_watts(self, period: int) -> float | None:
+        forecast = self._controller.get_solar_forecast()
+        if period >= len(forecast):
+            return None
+        # kWh per 15-min period × 4000 → average watts over that quarter-hour
+        return forecast[period] * 4000.0
+
+    def _panels_clear_for_auto_off(self, period: int) -> bool:
+        expected_w = self._solar_forecast_period_expected_watts(period)
+        if expected_w is None:
+            return False
+        if expected_w < self.home_settings.solar_pv_min_watts:
+            return False
+        pv_watts = self._controller.get_pv_power()
+        if pv_watts is None:
+            return False
+        return pv_watts >= self._SOLAR_FORECAST_OVERRIDE_CLEAR_RATIO * expected_w
+
+    def monitor_solar_forecast_override(self) -> None:
+        """React to override toggle and auto-clear when panels are producing again."""
+        if not self.is_configured:
+            return
+        if not self._controller.sensors.get("solar_forecast_today"):
+            return
+        if not self._controller.sensors.get("solar_forecast_override"):
+            return
+
+        active = self._controller.get_solar_forecast_override_active()
+        if self._last_solar_forecast_override_active is None:
+            self._last_solar_forecast_override_active = active
+        elif active != self._last_solar_forecast_override_active:
+            self._last_solar_forecast_override_active = active
+            self._solar_forecast_override_clear_streak = 0
+            period = time_utils.get_current_period_index()
+            logger.info(
+                "Solar forecast override %s — re-optimizing schedule",
+                "enabled" if active else "disabled",
+            )
+            self.update_battery_schedule(current_period=period)
+            return
+
+        if not active:
+            self._solar_forecast_override_clear_streak = 0
+            return
+
+        period = time_utils.get_current_period_index()
+        if self._panels_clear_for_auto_off(period):
+            self._solar_forecast_override_clear_streak += 1
+        else:
+            self._solar_forecast_override_clear_streak = 0
+
+        if self._solar_forecast_override_clear_streak < (
+            self._SOLAR_FORECAST_OVERRIDE_CLEAR_MINUTES
+        ):
+            return
+
+        logger.info(
+            "Solar forecast override auto-cleared — live PV met %.0f%% of forecast "
+            "for %d consecutive minutes",
+            self._SOLAR_FORECAST_OVERRIDE_CLEAR_RATIO * 100,
+            self._SOLAR_FORECAST_OVERRIDE_CLEAR_MINUTES,
+        )
+        self._controller.clear_solar_forecast_override()
+        self._last_solar_forecast_override_active = False
+        self._solar_forecast_override_clear_streak = 0
+        self.update_battery_schedule(current_period=period)
 
     def get_settings(self):
         """Get settings - return dataclasses directly for API layer conversion."""

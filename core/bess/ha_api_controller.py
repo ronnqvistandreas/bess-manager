@@ -334,6 +334,13 @@ class HomeAssistantAPIController:
             "precision": 0,
             "conversion_threshold": None,
         },
+        "get_solar_forecast_override_active": {
+            "sensor_key": "solar_forecast_override",
+            "name": "Solar Forecast Override",
+            "unit": "binary",
+            "precision": 0,
+            "conversion_threshold": None,
+        },
     }
 
     # ── Entity Discovery Architecture ─────────────────────────────────────
@@ -849,6 +856,7 @@ class HomeAssistantAPIController:
             ("post", "/api/services/growatt_server/update_tlx_inverter_time_segment"),
             ("post", "/api/services/switch/turn_on"),
             ("post", "/api/services/switch/turn_off"),
+            ("post", "/api/services/homeassistant/turn_off"),
             ("post", "/api/services/number/set_value"),
         ]
 
@@ -1094,6 +1102,34 @@ class HomeAssistantAPIController:
             return False
         result = self._get_binary_state("discharge_inhibit")
         return result is True
+
+    def get_solar_forecast_override_active(self) -> bool:
+        """Check if panels-covered (snow) solar forecast override is on."""
+        entity_id = self.sensors.get("solar_forecast_override")
+        if not entity_id:
+            return False
+        if not entity_id.startswith("input_boolean."):
+            return False
+        result = self._get_binary_state("solar_forecast_override")
+        return result is True
+
+    def clear_solar_forecast_override(self) -> None:
+        """Turn off the configured input_boolean override switch."""
+        entity_id = self.sensors.get("solar_forecast_override")
+        if not entity_id:
+            return
+        if not entity_id.startswith("input_boolean."):
+            raise SystemConfigurationError(
+                message=(
+                    f"solar_forecast_override must be an input_boolean, got {entity_id}"
+                )
+            )
+        self._service_call_with_retry(
+            "homeassistant",
+            "turn_off",
+            operation="Clear panels-covered solar forecast override",
+            entity_id=entity_id,
+        )
 
     def get_estimated_consumption(self):
         """Get estimated consumption in quarterly resolution (96 periods).
@@ -2491,6 +2527,18 @@ class HomeAssistantAPIController:
 
         if "48h" in lower_id and "grid_import" in lower_id:
             return "48h_avg_grid_import", entity_id
+
+        if entity_id.startswith("input_boolean."):
+            if any(
+                token in lower_id
+                for token in (
+                    "panels_covered",
+                    "panel_covered",
+                    "snow",
+                    "solar_forecast_override",
+                )
+            ):
+                return "solar_forecast_override", entity_id
 
         if entity_id.startswith("binary_sensor."):
             if "discharge_inhibit" in lower_id:

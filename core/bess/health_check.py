@@ -360,6 +360,16 @@ def run_system_health_checks(system_manager):
         )
         all_component_checks.append(discharge_check)
 
+    if system_manager._controller.sensors.get("solar_forecast_override"):
+        override_check = perform_health_check(
+            component_name="Solar Forecast Override",
+            description="Panels-covered switch for ignoring the solar forecast",
+            is_required=False,
+            controller=system_manager._controller,
+            all_methods=["get_solar_forecast_override_active"],
+        )
+        all_component_checks.append(override_check)
+
     # 7. Historic data access
     history_checks = check_historical_data_access()
     all_component_checks.extend(history_checks)
