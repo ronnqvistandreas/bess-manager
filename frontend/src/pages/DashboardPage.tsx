@@ -5,6 +5,7 @@ import { BatteryModeTimeline } from '../components/BatteryModeTimeline';
 import { BatterySettings, ElectricitySettings } from '../types';
 import { Clock, AlertCircle } from 'lucide-react';
 import EnergyFlowCards from '../components/EnergyFlowCards';
+import DayStrategyCard from '../components/DayStrategyCard';
 import SystemStatusCard from '../components/SystemStatusCard';
 import AlertBanner from '../components/AlertBanner';
 import { RuntimeFailureAlerts } from '../components/RuntimeFailureAlerts';
@@ -358,6 +359,8 @@ export default function DashboardPage({
       {/* Main Content */}
       {hasValidData ? (
         <>
+          <DayStrategyCard />
+
           {/* System Overview Cards - New section at the top */}
           <div className="space-y-6">
             <div>

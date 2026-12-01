@@ -891,6 +891,21 @@ def convert_real_data_to_mock_format(period_data_list, current_period, currency)
     return response
 
 
+@router.get("/api/day-strategy")
+def get_day_strategy():
+    """Explain the current plan: why it buys, sells or stays idle, with break-evens."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+
+    try:
+        strategy = bess_controller.system.get_day_strategy()
+    except ValueError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+
+    return convert_keys_to_camel_case(dataclasses.asdict(strategy))
+
+
 @router.get("/api/decision-intelligence")
 async def get_decision_intelligence():
     """

@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 from . import time_utils
 from .daily_savings_store import DailySavingsStore, build_daily_savings_record
 from .daily_view_builder import DailyView, DailyViewBuilder
+from .day_strategy import DayStrategy, build_day_strategy
 from .day_type import is_weekend_day
 from .dp_battery_algorithm import (
     OptimizationResult,
@@ -45,7 +46,7 @@ from .power_monitor import HomePowerMonitor
 from .prediction_snapshot import PredictionSnapshotStore, _period_data_from_dict
 from .price_manager import HomeAssistantSource, PriceManager, PriceSource
 from .runtime_failure_tracker import RuntimeFailureTracker
-from .schedule_store import ScheduleStore
+from .schedule_store import ScheduleStore, StoredSchedule
 from .sensor_collector import SensorCollector
 from .settings import (
     BatterySettings,
@@ -167,6 +168,7 @@ class BatterySystemManager:
         self._consumption_predictions: list[float] | None = None
         # (date, forecast) so tomorrow's profile is fetched once per day
         self._tomorrow_consumption_cache: tuple[date, list[float]] | None = None
+        self._day_strategy_cache: tuple[StoredSchedule, DayStrategy] | None = None
         self._solar_predictions: list[float] | None = None
 
         # Critical sensor failure tracking for graceful degradation
@@ -1535,6 +1537,26 @@ class BatterySystemManager:
             )
         else:
             logger.info("Historical store: no periods stored yet")
+
+    def get_day_strategy(self) -> DayStrategy:
+        """Explain the latest plan; computed on demand and cached until the next optimization."""
+        latest = self.schedule_store.get_latest_schedule()
+        if latest is None:
+            raise ValueError("No optimization result available yet")
+
+        if (
+            self._day_strategy_cache is not None
+            and self._day_strategy_cache[0] is latest
+        ):
+            return self._day_strategy_cache[1]
+
+        strategy = build_day_strategy(
+            latest.optimization_result,
+            self.battery_settings,
+            self.home_settings.currency,
+        )
+        self._day_strategy_cache = (latest, strategy)
+        return strategy
 
     def _get_planned_intent_for_period(self, period: int) -> str | None:
         """Get the DP-planned strategic intent for a period.

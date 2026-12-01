@@ -78,6 +78,7 @@ __all__ = [
 
 
 import logging
+from collections.abc import Sequence
 from enum import Enum
 
 import numpy as np
@@ -307,6 +308,8 @@ def _compute_reward(
     sell_price: list[float],
     solar_production: float,
     cost_basis: float,
+    allow_battery_export: bool = True,
+    enforce_discharge_profitability: bool = True,
 ) -> tuple[float, float]:
     """Hot-path reward computation — returns scalars only, no dataclass allocation.
 
@@ -413,7 +416,13 @@ def _compute_reward(
             ):
                 effective_cost_basis = max(effective_cost_basis, current_sell_price)
 
-        if effective_value_per_kwh_stored <= effective_cost_basis:
+        if (
+            enforce_discharge_profitability
+            and effective_value_per_kwh_stored <= effective_cost_basis
+        ):
+            return float("-inf"), cost_basis
+
+        if not allow_battery_export and grid_exported > POWER_TOLERANCE_KW * dt:
             return float("-inf"), cost_basis
 
     else:  # IDLE — passive solar charging
@@ -764,6 +773,8 @@ def _run_dynamic_programming(
     terminal_value_per_kwh: float = 0.0,
     currency: str = "SEK",
     max_charge_power_per_period: list[float] | None = None,
+    allow_battery_export: bool = True,
+    forced_cycle: tuple[Sequence[int], Sequence[int]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """
     Enhanced DP that stores the PeriodData objects calculated during optimization.
@@ -800,6 +811,7 @@ def _run_dynamic_programming(
     for t in reversed(range(horizon)):
         for i, soe in enumerate(soe_levels):
             best_value = float("-inf")
+            best_rank = float("-inf")
             best_action = 0
             best_new_cost_basis = C[t, i]
             best_next_soe = soe  # tracked for _build_period_data after inner loop
@@ -812,8 +824,22 @@ def _run_dynamic_programming(
                 else None
             )
 
+            # Counterfactual cycle: +1 forced charge, -1 forced discharge, 0 idle only
+            forced_sign: int | None = None
+            if forced_cycle is not None:
+                forced_sign = (
+                    1 if t in forced_cycle[0] else -1 if t in forced_cycle[1] else 0
+                )
+
             # Try all possible actions
             for power in power_levels:
+                if forced_sign == 0 and abs(power) > POWER_TOLERANCE_KW:
+                    continue
+                if forced_sign == 1 and power <= POWER_TOLERANCE_KW:
+                    continue
+                if forced_sign == -1 and power >= -POWER_TOLERANCE_KW:
+                    continue
+
                 # Skip physically impossible actions
                 if power < -POWER_TOLERANCE_KW:  # Discharging
                     available_energy = soe - battery_settings.min_soe_kwh
@@ -864,6 +890,8 @@ def _run_dynamic_programming(
                     buy_price=buy_price,
                     sell_price=sell_price,
                     cost_basis=C[t, i],
+                    allow_battery_export=allow_battery_export,
+                    enforce_discharge_profitability=forced_cycle is None,
                 )
 
                 # Skip if unprofitable
@@ -877,8 +905,10 @@ def _run_dynamic_programming(
                 # Calculate total value
                 value = reward + V[t + 1, next_i]
 
-                # Update if better
-                if value > best_value:
+                # A forced charge/discharge takes the strongest feasible power
+                rank = abs(power) if forced_sign else value
+                if rank > best_rank:
+                    best_rank = rank
                     best_value = value
                     best_action = power
                     best_new_cost_basis = new_cost_basis
@@ -888,7 +918,7 @@ def _run_dynamic_programming(
             # Evaluate SOLAR_EXPORT: export all solar directly, no passive charging.
             # Primary driver is holding at the floor to skip night/low-solar pack debit.
             _solar_export_selected = False
-            if solar_production[t] > POWER_TOLERANCE_KW * dt:
+            if forced_cycle is None and solar_production[t] > POWER_TOLERANCE_KW * dt:
                 se_home = _soe_aware_home_consumption(
                     home_consumption[t], soe, battery_settings, dt
                 )
@@ -1195,6 +1225,8 @@ def optimize_battery_schedule(
     terminal_value_per_kwh: float = 0.0,
     currency: str = "SEK",
     max_charge_power_per_period: list[float] | None = None,
+    allow_battery_export: bool = True,
+    forced_cycle: tuple[Sequence[int], Sequence[int]] | None = None,
 ) -> OptimizationResult:
     """
     Battery optimization that eliminates dual cost calculation by using
@@ -1216,6 +1248,12 @@ def optimize_battery_schedule(
             from temperature derating. When provided, charging actions exceeding the
             limit for each period are excluded from the optimization. Defaults to None
             (no per-period limits, uses battery_settings.max_charge_power_kw).
+        allow_battery_export: When False, discharging that would export to the grid
+            is excluded (counterfactual: "what if we never sold from the battery").
+        forced_cycle: (charge_periods, discharge_periods). Forces a charge at the
+            strongest feasible power in the first set, a discharge in the second, and
+            idle elsewhere, bypassing profitability checks and the profit gate
+            (counterfactual: "what would one cycle have earned").
 
     Returns:
         OptimizationResult with optimal battery schedule
@@ -1252,6 +1290,12 @@ def optimize_battery_schedule(
         f"Starting direct optimization: horizon={horizon}, initial_soe={initial_soe:.1f}, initial_cost_basis={initial_cost_basis:.3f}"
     )
 
+    # Inputs a later counterfactual re-run needs beyond the price/load series
+    optimizer_context = {
+        "terminal_value_per_kwh": terminal_value_per_kwh,
+        "max_charge_power_per_period": max_charge_power_per_period,
+    }
+
     # Step 1: Run DP with PeriodData storage
     _, policy, _, stored_period_data = _run_dynamic_programming(
         horizon=horizon,
@@ -1266,6 +1310,8 @@ def optimize_battery_schedule(
         terminal_value_per_kwh=terminal_value_per_kwh,
         currency=currency,
         max_charge_power_per_period=max_charge_power_per_period,
+        allow_battery_export=allow_battery_export,
+        forced_cycle=forced_cycle,
     )
 
     # Step 2: Re-simulate optimal path with chained SOE (not discrete grid cells)
@@ -1398,7 +1444,7 @@ def optimize_battery_schedule(
     effective_threshold = (
         battery_settings.min_action_profit_threshold * horizon_fraction
     )
-    if profitability_gate_savings < effective_threshold:
+    if forced_cycle is None and profitability_gate_savings < effective_threshold:
         logger.warning(
             f"Optimization savings ({profitability_gate_savings:.2f} {currency}) below "
             f"effective threshold ({effective_threshold:.2f} {currency}) "
@@ -1408,7 +1454,7 @@ def optimize_battery_schedule(
             f"terminal inventory: {terminal_value_contribution:.2f}). "
             f"Using all-IDLE schedule instead."
         )
-        return _create_idle_schedule(
+        idle_result = _create_idle_schedule(
             horizon=horizon,
             buy_price=buy_price,
             sell_price=sell_price,
@@ -1418,6 +1464,8 @@ def optimize_battery_schedule(
             battery_settings=battery_settings,
             dt=dt,
         )
+        idle_result.input_data.update(optimizer_context)
+        return idle_result
 
     return OptimizationResult(
         period_data=hourly_results,
@@ -1430,5 +1478,6 @@ def optimize_battery_schedule(
             "initial_soe": initial_soe,
             "initial_cost_basis": initial_cost_basis,
             "horizon": horizon,
+            **optimizer_context,
         },
     )
