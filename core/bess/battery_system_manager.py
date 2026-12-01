@@ -14,6 +14,7 @@ from typing import Any, ClassVar
 from . import time_utils
 from .daily_savings_store import DailySavingsStore, build_daily_savings_record
 from .daily_view_builder import DailyView, DailyViewBuilder
+from .day_type import is_weekend_day
 from .dp_battery_algorithm import (
     OptimizationResult,
     optimize_battery_schedule,
@@ -63,6 +64,11 @@ from .time_utils import (
 from .weather import fetch_temperature_forecast
 
 logger = logging.getLogger(__name__)
+
+# Consumption profile from HA statistics: history window and the minimum number
+# of days of one day type (weekday / weekend) needed to build its own profile.
+_PROFILE_HISTORY_DAYS = 28
+_MIN_PROFILE_DAYS = 4
 
 
 class BatterySystemManager:
@@ -159,6 +165,8 @@ class BatterySystemManager:
 
         # Prediction caches (populated by _fetch_predictions)
         self._consumption_predictions: list[float] | None = None
+        # (date, forecast) so tomorrow's profile is fetched once per day
+        self._tomorrow_consumption_cache: tuple[date, list[float]] | None = None
         self._solar_predictions: list[float] | None = None
 
         # Critical sensor failure tracking for graceful degradation
@@ -1052,6 +1060,31 @@ class BatterySystemManager:
 
         raise ValueError(f"Unknown consumption_strategy: '{strategy}'")
 
+    def _get_tomorrow_consumption_forecast(
+        self, today_forecast: list[float]
+    ) -> list[float]:
+        """Consumption forecast for tomorrow's part of an extended horizon.
+
+        With the ha_statistics strategy tomorrow gets its own day-type profile
+        (a Saturday differs from a Friday). Other strategies, or unavailable
+        statistics, repeat today's forecast.
+        """
+        if self.home_settings.consumption_strategy != "ha_statistics":
+            return today_forecast.copy()
+
+        tomorrow = time_utils.today() + timedelta(days=1)
+        cached = self._tomorrow_consumption_cache
+        if cached is not None and cached[0] == tomorrow:
+            return cached[1].copy()
+
+        try:
+            forecast = self._get_ha_statistics_forecast(tomorrow)
+        except HAStatisticsUnavailableError:
+            return today_forecast.copy()
+
+        self._tomorrow_consumption_cache = (tomorrow, forecast)
+        return forecast.copy()
+
     def _get_influxdb_7d_avg_forecast(self) -> list[float]:
         """Get consumption forecast from InfluxDB 7-day average profile.
 
@@ -1120,13 +1153,18 @@ class BatterySystemManager:
 
         return avg_profile
 
-    def _get_ha_statistics_forecast(self) -> list[float]:
+    def _get_ha_statistics_forecast(
+        self, target_date: date | None = None
+    ) -> list[float]:
         """Get consumption forecast from HA Recorder long-term statistics.
 
-        Queries the last 7 days of hourly energy statistics for the load
-        consumption sensor and builds a time-of-day-shaped profile. Unlike
-        the flat "sensor" strategy, this captures intra-day variation
-        (morning/evening peaks, overnight baseline).
+        Queries the last 4 weeks of hourly energy statistics for the load
+        consumption sensor and builds a time-of-day-shaped profile for the
+        day type (weekday, or weekend/public holiday) of ``target_date``
+        (default today). Each hour is the median across days of that type, so
+        one-off loads (EV charging, sauna) do not distort the forecast. If
+        the target's day type has fewer than ``_MIN_PROFILE_DAYS`` days of
+        history, the other day type's profile is used.
         """
         from datetime import time, timezone
 
@@ -1146,7 +1184,8 @@ class BatterySystemManager:
             target_sensor = f"sensor.{target_sensor}"
 
         today_date = time_utils.today()
-        start_date = today_date - timedelta(days=7)
+        target_date = target_date or today_date
+        start_date = today_date - timedelta(days=_PROFILE_HISTORY_DAYS)
         tz = time_utils.TIMEZONE
 
         start_dt = datetime.combine(start_date, time(0, 0), tzinfo=tz)
@@ -1186,11 +1225,15 @@ class BatterySystemManager:
         if not stats:
             raise HAStatisticsUnavailableError(
                 f"No statistics data returned for {target_sensor} "
-                f"(statistic_id: {statistic_id}) in the past 7 days"
+                f"(statistic_id: {statistic_id}) in the past "
+                f"{_PROFILE_HISTORY_DAYS} days"
             )
 
-        # Group hourly change values by hour-of-day (0-23)
-        hourly_buckets: dict[int, list[float]] = {h: [] for h in range(24)}
+        # Hourly change values by day type (weekend/holiday?) and hour-of-day
+        buckets: dict[bool, dict[int, list[float]]] = {
+            weekend: {h: [] for h in range(24)} for weekend in (False, True)
+        }
+        days_seen: dict[bool, set[date]] = {False: set(), True: set()}
         for entry in stats:
             change = entry.get("change")
             if change is None:
@@ -1205,26 +1248,38 @@ class BatterySystemManager:
                     dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(tz)
                 else:
                     dt = datetime.fromisoformat(str(start_val)).astimezone(tz)
-                hourly_buckets[dt.hour].append(float(change))
+                weekend = is_weekend_day(dt.date())
+                buckets[weekend][dt.hour].append(float(change))
+                days_seen[weekend].add(dt.date())
             except (ValueError, TypeError, OverflowError):
                 continue
 
-        # Compute per-hour-of-day averages using trimmed mean for outlier
-        # robustness (e.g. EV charging spikes).  Drop the min and max when
-        # there are enough samples; with fewer samples, drop only the max
-        # (spikes are the main concern).
-        hourly_avg = [0.0] * 24
+        wanted = is_weekend_day(target_date)
+        if len(days_seen[wanted]) >= _MIN_PROFILE_DAYS:
+            used = wanted
+        elif len(days_seen[not wanted]) >= _MIN_PROFILE_DAYS:
+            used = not wanted
+            logger.info(
+                "Only %d %s days of history; using the %s profile for %s",
+                len(days_seen[wanted]),
+                "weekend" if wanted else "weekday",
+                "weekend" if used else "weekday",
+                target_date,
+            )
+        else:
+            raise HAStatisticsUnavailableError(
+                f"Insufficient statistics data for {target_sensor}: need "
+                f"{_MIN_PROFILE_DAYS} weekday or weekend days, found "
+                f"{len(days_seen[False])} weekday and {len(days_seen[True])} "
+                f"weekend days"
+            )
+
+        hourly_median = [0.0] * 24
         hours_with_data = 0
         for hour in range(24):
-            values = hourly_buckets[hour]
+            values = buckets[used][hour]
             if values:
-                if len(values) >= 5:
-                    trimmed = sorted(values)[1:-1]  # drop min and max
-                elif len(values) >= 3:
-                    trimmed = sorted(values)[:-1]  # drop max only
-                else:
-                    trimmed = values
-                hourly_avg[hour] = sum(trimmed) / len(trimmed)
+                hourly_median[hour] = statistics.median(values)
                 hours_with_data += 1
 
         if hours_with_data < 12:
@@ -1235,16 +1290,16 @@ class BatterySystemManager:
 
         # Expand 24 hourly values to 96 quarter-hourly values
         quarterly_profile = []
-        for hour_kwh in hourly_avg:
+        for hour_kwh in hourly_median:
             quarter_kwh = hour_kwh / 4.0
             quarterly_profile.extend([quarter_kwh] * 4)
 
-        total_kwh = sum(quarterly_profile)
         logger.info(
-            "HA statistics profile: %.1f kWh/day from %d hours of data "
-            "across 7 days (%s)",
-            total_kwh,
-            hours_with_data,
+            "HA statistics %s profile for %s: %.1f kWh/day from %d days (%s)",
+            "weekend" if used else "weekday",
+            target_date,
+            sum(quarterly_profile),
+            len(days_seen[used]),
             target_sensor,
         )
 
@@ -1588,8 +1643,9 @@ class BatterySystemManager:
 
             # Extend predictions for tomorrow when horizon exceeds today
             if period_count > len(predictions_consumption):
-                # Consumption: repeat today's uniform pattern for tomorrow
-                tomorrow_consumption = predictions_consumption.copy()
+                tomorrow_consumption = self._get_tomorrow_consumption_forecast(
+                    predictions_consumption
+                )
                 predictions_consumption = predictions_consumption + tomorrow_consumption
                 logger.info(
                     "Extended consumption predictions to %d periods for tomorrow horizon",

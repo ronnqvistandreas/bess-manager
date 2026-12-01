@@ -37,7 +37,7 @@ export function HomeFormSection({ form, onChange, sensors }: Props) {
             { value: 'fixed', label: 'Fixed value' },
             { value: 'sensor', label: 'Home Assistant sensor' },
             { value: 'influxdb_7d_avg', label: 'InfluxDB (requires InfluxDB integration)', disabled: !localLoadSensorConfigured },
-            { value: 'ha_statistics', label: 'HA Statistics (7-day hourly profile)', disabled: !haStatsSensorConfigured },
+            { value: 'ha_statistics', label: 'HA Statistics (4-week hourly profile)', disabled: !haStatsSensorConfigured },
           ],
           form.consumptionStrategy,
           v => onChange({ ...form, consumptionStrategy: v }),
@@ -82,8 +82,9 @@ export function HomeFormSection({ form, onChange, sensors }: Props) {
         {form.consumptionStrategy === 'ha_statistics' && (
           <p className="text-xs text-gray-500 dark:text-gray-400 pt-1">
             Uses Home Assistant's built-in long-term statistics to build a time-of-day consumption profile
-            from the past 7 days. Captures daily patterns (morning/evening peaks, overnight baseline) using
-            a trimmed average that filters out outlier spikes like EV charging. No extra integrations needed.
+            from the past 4 weeks, with separate weekday and weekend/holiday profiles. Captures daily patterns
+            (morning/evening peaks, overnight baseline) using a median that ignores one-off loads like EV
+            charging or the sauna. No extra integrations needed.
             Configure the load consumption sensor in the <strong>Sensors</strong> tab under Consumption Forecast.
           </p>
         )}

@@ -156,8 +156,9 @@ is always caused by a specific, identifiable change.
 The optimizer needs a consumption forecast.  Four strategies exist:
 
 - **ha_statistics** (recommended): Builds a 96-period time-of-day profile
-  from the past 7 days of HA Recorder data.  Uses trimmed mean to filter
-  out spikes like EV charging.  Higher during evening peaks, lower overnight.
+  from the past 4 weeks of HA Recorder data, separate for weekdays and for
+  weekends/Swedish public holidays.  Uses the median per hour to ignore
+  one-off loads like EV charging or sauna.  Tomorrow uses its own day type.
 - **influxdb_7d_avg**: Same concept but queries InfluxDB instead of HA.
 - **sensor**: Reads a 48-hour rolling average sensor.  Produces a flat
   prediction (same value all day).

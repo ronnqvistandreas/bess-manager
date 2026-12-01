@@ -60,6 +60,7 @@ def _create_manager_with_stats(
     manager.home_settings = home_settings
     manager.battery_settings = battery_settings
     manager._runtime_failure_tracker = RuntimeFailureTracker()
+    manager._tomorrow_consumption_cache = None
 
     return manager
 
@@ -131,9 +132,9 @@ class TestHAStatisticsPartialData:
     """Verify behavior with incomplete data."""
 
     def test_partial_days_still_produces_forecast(self):
-        """3 of 7 days having data should still work."""
+        """4 days of data (the minimum for a day type) should still work."""
         hourly_kwh = [2.0] * 24
-        stats = _make_hourly_stats(hourly_kwh, days=3)
+        stats = _make_hourly_stats(hourly_kwh, days=4)
         controller = MockHomeAssistantController()
         stat_id = "sensor.load_energy_total"
         manager = _create_manager_with_stats(controller, {stat_id: stats})
@@ -145,6 +146,11 @@ class TestHAStatisticsPartialData:
 
         assert len(result) == 96
         assert abs(sum(result) - 48.0) < 0.01  # 2.0 * 24 = 48 kWh/day
+
+    def test_too_few_days_of_either_type_raises_error(self):
+        stats = _make_hourly_stats([2.0] * 24, days=3)
+        with pytest.raises(HAStatisticsUnavailableError, match="weekday or weekend"):
+            _forecast_for(stats, datetime(2026, 5, 12).date())
 
     def test_no_data_raises_error(self):
         """Empty statistics should raise HAStatisticsUnavailableError."""
@@ -357,3 +363,147 @@ class TestStandbyLossNotSubtractedFromForecast:
             result = manager._get_ha_statistics_forecast()
 
         assert all(abs(v - 0.5) < 0.001 for v in result)
+
+
+def _make_dated_stats(
+    first_day: datetime, days: int, kwh_for: "callable"
+) -> list[dict]:
+    """Hourly stats for consecutive days; kwh_for(date, hour) gives the value."""
+    entries = []
+    for day in range(days):
+        day_start = first_day + timedelta(days=day)
+        for hour in range(24):
+            start = day_start.replace(hour=hour)
+            entries.append(
+                {
+                    "start": int(start.timestamp() * 1000),
+                    "change": kwh_for(start.date(), hour),
+                }
+            )
+    return entries
+
+
+def _forecast_for(stats: list[dict], target_date, today=None) -> list[float]:
+    controller = MockHomeAssistantController()
+    manager = _create_manager_with_stats(
+        controller, {"sensor.load_energy_total": stats}
+    )
+    today = today or datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
+    with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+        mock_tu.today.return_value = today
+        mock_tu.TIMEZONE = TIMEZONE
+        return manager._get_ha_statistics_forecast(target_date)
+
+
+class TestDayTypeProfiles:
+    """Weekday and weekend/holiday profiles are kept separately."""
+
+    # 28 days ending Mon 2026-05-11: weekdays 1.0 kWh/h, weekends 3.0 kWh/h
+    STATS_START = datetime(2026, 4, 14, tzinfo=TIMEZONE)
+
+    def _weekend_heavy_stats(self) -> list[dict]:
+        return _make_dated_stats(
+            self.STATS_START, 28, lambda d, h: 3.0 if d.weekday() >= 5 else 1.0
+        )
+
+    def test_weekend_target_uses_weekend_profile(self):
+        result = _forecast_for(
+            self._weekend_heavy_stats(), datetime(2026, 5, 16).date()  # Saturday
+        )
+        assert abs(sum(result) - 72.0) < 0.01
+
+    def test_weekday_target_uses_weekday_profile(self):
+        result = _forecast_for(
+            self._weekend_heavy_stats(), datetime(2026, 5, 12).date()  # Tuesday
+        )
+        assert abs(sum(result) - 24.0) < 0.01
+
+    def test_two_unusual_evenings_do_not_raise_the_forecast(self):
+        """Median ignores several one-off loads, unlike a single-min/max trim."""
+        stats = _make_dated_stats(
+            self.STATS_START,
+            28,
+            lambda d, h: 8.0 if h == 22 and d.day in (15, 20) and d.month == 4 else 1.0,
+        )
+        result = _forecast_for(stats, datetime(2026, 5, 12).date())
+        assert abs(result[88] - 0.25) < 0.001
+
+    def test_public_holiday_uses_weekend_profile(self):
+        # Fri 2026-05-15 is a normal weekday, Thu 2026-05-14 is Ascension Day
+        result = _forecast_for(
+            self._weekend_heavy_stats(), datetime(2026, 5, 14).date()
+        )
+        assert abs(sum(result) - 72.0) < 0.01
+
+    def test_history_older_than_four_weeks_is_ignored_by_query_window(self):
+        """Only the last 28 days are requested from Home Assistant."""
+        controller = MockHomeAssistantController()
+        manager = _create_manager_with_stats(
+            controller, {"sensor.load_energy_total": self._weekend_heavy_stats()}
+        )
+        requested = {}
+        original = controller.get_statistics_during_period
+
+        def spy(statistic_ids, start_time, end_time=None, period="hour", types=None):
+            requested["start"] = start_time
+            return original(statistic_ids, start_time, end_time, period, types)
+
+        controller.get_statistics_during_period = spy
+        with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+            mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
+            mock_tu.TIMEZONE = TIMEZONE
+            manager._get_ha_statistics_forecast()
+        assert requested["start"].startswith("2026-04-14")
+
+    def test_falls_back_to_other_day_type_when_target_type_has_too_few_days(self):
+        # 14 days (Tue 05-05 .. Mon 05-18 is not needed): use Mon-Fri only plus
+        # a single weekend day, so weekends are short
+        stats = _make_dated_stats(
+            datetime(2026, 5, 4, tzinfo=TIMEZONE),  # Monday
+            6,  # Mon..Sat: 5 weekdays, 1 weekend day
+            lambda d, h: 3.0 if d.weekday() >= 5 else 1.0,
+        )
+        result = _forecast_for(stats, datetime(2026, 5, 16).date())  # Saturday
+        assert abs(sum(result) - 24.0) < 0.01  # weekday profile, not the lone 3.0 day
+
+
+class TestTomorrowConsumptionForecast:
+    """The extended horizon uses tomorrow's own day-type profile."""
+
+    def _manager(self) -> BatterySystemManager:
+        stats = _make_dated_stats(
+            datetime(2026, 4, 14, tzinfo=TIMEZONE),
+            28,
+            lambda d, h: 3.0 if d.weekday() >= 5 else 1.0,
+        )
+        controller = MockHomeAssistantController()
+        return _create_manager_with_stats(
+            controller, {"sensor.load_energy_total": stats}
+        )
+
+    def _tomorrow(self, manager, today, today_forecast):
+        with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+            mock_tu.today.return_value = today
+            mock_tu.TIMEZONE = TIMEZONE
+            return manager._get_tomorrow_consumption_forecast(today_forecast)
+
+    def test_friday_to_saturday_uses_weekend_profile(self):
+        friday_forecast = [0.25] * 96  # 24 kWh/day, the weekday profile
+        result = self._tomorrow(
+            self._manager(), datetime(2026, 5, 15).date(), friday_forecast
+        )
+        assert abs(sum(result) - 72.0) < 0.01
+
+    def test_non_statistics_strategy_repeats_today(self):
+        manager = self._manager()
+        manager.home_settings.consumption_strategy = "fixed"
+        today_forecast = [0.2] * 96
+        result = self._tomorrow(manager, datetime(2026, 5, 15).date(), today_forecast)
+        assert result == today_forecast
+
+    def test_unavailable_statistics_repeats_today(self):
+        manager = self._manager()
+        manager._controller._statistics_response = {}
+        today_forecast = [0.2] * 96
+        result = self._tomorrow(manager, datetime(2026, 5, 15).date(), today_forecast)
+        assert result == today_forecast

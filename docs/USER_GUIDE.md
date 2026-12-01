@@ -312,11 +312,11 @@ This should give the best prediction of the three options, but require an influx
 
 #### Strategy 4: `ha_statistics`
 
-Uses Home Assistant's built-in Recorder long-term statistics to build a 96-period time-of-day consumption profile from the past 7 days. Like `influxdb_7d_avg`, this produces a shaped forecast — higher during evening peaks, lower overnight — but without requiring an external database.
+Uses Home Assistant's built-in Recorder long-term statistics to build a 96-period time-of-day consumption profile from the past 4 weeks, kept separately for weekdays and for weekends/Swedish public holidays. Like `influxdb_7d_avg`, this produces a shaped forecast — higher during evening peaks, lower overnight — but without requiring an external database.
 
 Requires the `lifetime_load_consumption` sensor configured in the **Sensors** tab (under Consumption Forecast). This should be a cumulative energy sensor (kWh) tracked by HA's long-term statistics — for example `sensor.load_energy_total` from your inverter integration.
 
-**How it works**: BESS queries the HA Recorder for hourly `change` statistics over the past 7 days, groups them by hour-of-day, and computes a trimmed mean (dropping the highest and lowest values) for each hour. This filters out outlier spikes like occasional EV charging sessions while preserving the true daily consumption shape. The hourly averages are then split into 15-minute periods.
+**How it works**: BESS queries the HA Recorder for hourly `change` statistics over the past 4 weeks, groups them by day type (weekday, or weekend/public holiday) and hour-of-day, and takes the median for each hour. The median ignores several unusual evenings (EV charging, sauna) while preserving the true daily consumption shape. When the optimizer looks into tomorrow, it uses tomorrow's own day type. If a day type has fewer than 4 days of history, the other day type's profile is used. The hourly values are then split into 15-minute periods.
 
 **Safeguards**:
 

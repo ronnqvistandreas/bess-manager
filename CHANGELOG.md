@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **`standbyLossKw` battery setting** — models inverter/BMS draw as an AC-side load included in measured home consumption while the pack is above the reserve floor. Solar covers it first; the pack is only debited when solar cannot. Default `0` (no change for existing installs). Used for SOE-aware DP consumption and floor-hold (`SOLAR_EXPORT`) at night/low solar.
 - **Solar load-support override** — when live PV production is at or above `solarPvMinWatts` (default 100 W) and total home load exceeds `solarDischargeLoadMultiplier` times the predicted consumption for the current 15-minute slot, the battery discharge rate is forced to 100% regardless of the optimizer's schedule. Falls back to `defaultHourly` as the baseline until the first prediction fetch completes. Designed for EV-charging or high-load events where stored solar should be used instead of importing from the grid. Discharge inhibit always takes priority. Both thresholds are configurable in Settings → Home. Degrades silently if the PV sensor or phase current sensors are unavailable.
 
+### Changed
+
+- **`ha_statistics` consumption forecast is weekday/weekend aware and robust to one-off loads** — the profile now uses the median per hour over the last 4 weeks (was a 7-day trimmed mean), kept separately for weekdays and for weekends/Swedish public holidays. A day type with fewer than 4 days of history borrows the other type's profile. When the horizon extends into tomorrow, tomorrow's own day-type profile is used instead of repeating today's. Adds the `holidays` dependency.
+
 ### Fixed
 
 - **Sunny IDLE no longer predicts fake standby discharge** — with solar covering home load (including inverter overhead), predicted `battery_discharged` stays at 0 and the pack does not bleed. Night/low-solar drain above the reserve floor is unchanged. Consumption forecasts use raw sensor values; the DP subtracts standby only when simulated SOE is at the floor.
