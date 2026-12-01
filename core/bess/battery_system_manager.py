@@ -1079,7 +1079,12 @@ class BatterySystemManager:
 
         try:
             forecast = self._get_ha_statistics_forecast(tomorrow)
-        except HAStatisticsUnavailableError:
+        except HAStatisticsUnavailableError as e:
+            logger.warning(
+                "HA statistics unavailable for tomorrow (%s), repeating today's "
+                "consumption forecast",
+                e,
+            )
             return today_forecast.copy()
 
         self._tomorrow_consumption_cache = (tomorrow, forecast)

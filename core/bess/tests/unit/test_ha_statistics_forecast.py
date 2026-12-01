@@ -1,5 +1,6 @@
 """Tests for HA Statistics-based consumption forecast."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -366,7 +367,7 @@ class TestStandbyLossNotSubtractedFromForecast:
 
 
 def _make_dated_stats(
-    first_day: datetime, days: int, kwh_for: "callable"
+    first_day: datetime, days: int, kwh_for: Callable[[datetime], float]
 ) -> list[dict]:
     """Hourly stats for consecutive days; kwh_for(date, hour) gives the value."""
     entries = []
