@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Consumption forecasts are expressed as base load (excluding standby loss)** — fixes `ha_statistics` (and `influxdb_7d_avg`, `fixed`, `sensor`) under-forecasting when the battery rests at the reserve floor, where standby was removed twice. History is converted per hour using the battery SOC at the time (at floor: nothing removed; online or grid-charging: full standby removed; crossing the floor: half). The optimizer adds standby back only when the pack is above the floor or grid-charging. Needs SOC history in HA; without it the battery is assumed online and a notice is shown. The forecast comparison view shows forecasts as planned load. See ADR-0005.
 - **`ha_statistics` consumption forecast is weekday/weekend aware and robust to one-off loads** — the profile now uses the median per hour over the last 4 weeks (was a 7-day trimmed mean), kept separately for weekdays and for weekends/Swedish public holidays. A day type with fewer than 4 days of history borrows the other type's profile. When the horizon extends into tomorrow, tomorrow's own day-type profile is used instead of repeating today's. Adds the `holidays` dependency.
 
 ### Fixed

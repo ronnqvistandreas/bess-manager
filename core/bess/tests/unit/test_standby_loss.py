@@ -4,7 +4,6 @@ import pytest
 
 from core.bess.decision_intelligence import classify_strategic_intent
 from core.bess.dp_battery_algorithm import (
-    _build_period_data,
     _state_transition,
     optimize_battery_schedule,
 )
@@ -25,8 +24,8 @@ def _battery_settings(**kwargs) -> BatterySettings:
     return BatterySettings(**defaults)
 
 
-def test_at_floor_home_consumption_excludes_standby():
-    """At minSoe the sensor reads ~standbyLossKw less; DP must use that load."""
+def test_at_floor_home_consumption_is_base_load():
+    """At minSoe no standby is drawn; the forecast base load is the planned load."""
     settings = _battery_settings(
         standby_loss_kw=0.3,
         min_action_profit_threshold=999.0,
@@ -43,9 +42,32 @@ def test_at_floor_home_consumption_excludes_standby():
     )
 
     period = result.period_data[0]
-    assert period.energy.home_consumption == pytest.approx(0.7)
+    assert period.energy.home_consumption == pytest.approx(1.0)
     assert period.energy.battery_discharged == pytest.approx(0.0)
     assert period.energy.battery_soe_end == pytest.approx(settings.min_soe_kwh)
+
+
+def test_idle_above_floor_adds_standby_to_base_load():
+    """Online and idle: planned load is base load plus standby, served by the pack."""
+    settings = _battery_settings(
+        standby_loss_kw=0.3,
+        min_action_profit_threshold=999.0,
+    )
+
+    result = optimize_battery_schedule(
+        buy_price=[1.0],
+        sell_price=[0.5],
+        home_consumption=[1.0],
+        solar_production=[0.0],
+        initial_soe=10.0,
+        battery_settings=settings,
+        period_duration_hours=1.0,
+    )
+
+    period = result.period_data[0]
+    assert period.energy.home_consumption == pytest.approx(1.3)
+    assert period.energy.battery_discharged == pytest.approx(0.3)
+    assert period.energy.grid_imported == pytest.approx(1.0)
 
 
 def test_sunny_idle_does_not_discharge_standby_from_pack():
@@ -80,11 +102,11 @@ def test_idle_pack_debit_capped_by_solar_deficit():
         battery_settings=settings,
         dt=1.0,
         solar_production=0.75,
-        home_consumption=0.832,
+        home_consumption=0.6,
     )
 
-    assert standby_drain == pytest.approx(0.082)
-    assert next_soe == pytest.approx(9.918)
+    assert standby_drain == pytest.approx(0.15)
+    assert next_soe == pytest.approx(9.85)
 
 
 def test_idle_hold_drains_soe_when_standby_loss_configured():
@@ -178,72 +200,72 @@ def test_discharge_does_not_add_extra_standby_debit():
 
 def test_night_idle_pack_standby_is_not_double_counted_as_grid_import():
     """AC-side standby served from the pack must not also appear as grid import."""
-    settings = _battery_settings(standby_loss_kw=0.3)
-    dt = 1.0
-    soe = 10.0
-
-    next_soe, standby_drain = _state_transition(
-        soe=soe,
-        power=0.0,
-        battery_settings=settings,
-        dt=dt,
-        solar_production=0.0,
-        home_consumption=1.0,
+    settings = _battery_settings(
+        standby_loss_kw=0.3,
+        min_action_profit_threshold=999.0,
     )
-    period = _build_period_data(
-        power=0.0,
-        soe=soe,
-        next_soe=next_soe,
-        standby_drain_kwh=standby_drain,
-        period=0,
-        home_consumption=1.0,
-        battery_settings=settings,
-        dt=dt,
+
+    result = optimize_battery_schedule(
         buy_price=[2.0],
         sell_price=[1.0],
-        solar_production=0.0,
-        new_cost_basis=0.5,
-        currency="SEK",
-    )
-
-    assert period.energy.battery_discharged == pytest.approx(0.3)
-    assert period.energy.grid_imported == pytest.approx(0.7)
-
-
-def test_grid_charge_standby_comes_from_pack_not_grid():
-    """Parasitic standby during grid charge is pack-side, not extra grid import."""
-    settings = _battery_settings(standby_loss_kw=0.3)
-    dt = 1.0
-    soe = 10.0
-    power = 5.0
-
-    next_soe, standby_drain = _state_transition(
-        soe=soe,
-        power=power,
+        home_consumption=[1.0],
+        solar_production=[0.0],
+        initial_soe=10.0,
         battery_settings=settings,
-        dt=dt,
-        solar_production=0.0,
-        home_consumption=1.0,
+        period_duration_hours=1.0,
     )
 
-    period = _build_period_data(
-        power=power,
-        soe=soe,
-        next_soe=next_soe,
-        standby_drain_kwh=standby_drain,
-        period=0,
-        home_consumption=1.0,
+    energy = result.period_data[0].energy
+    assert energy.battery_discharged == pytest.approx(0.3)
+    assert energy.grid_imported == pytest.approx(1.0)
+
+
+def test_grid_charge_standby_comes_from_grid_not_pack():
+    """Grid charging shows standby in measured load; the grid serves it, not the pack."""
+    settings = _battery_settings(
+        standby_loss_kw=0.3,
+        min_action_profit_threshold=0.0,
+    )
+
+    result = optimize_battery_schedule(
+        buy_price=[0.1, 5.0],
+        sell_price=[0.01, 0.01],
+        home_consumption=[1.0, 1.0],
+        solar_production=[0.0, 0.0],
+        initial_soe=settings.min_soe_kwh,
         battery_settings=settings,
-        dt=dt,
-        buy_price=[2.0],
-        sell_price=[1.0],
-        solar_production=0.0,
-        new_cost_basis=0.5,
-        currency="SEK",
+        period_duration_hours=1.0,
     )
 
-    assert period.energy.battery_discharged == pytest.approx(0.3)
-    assert period.energy.grid_imported == pytest.approx(5.7)
+    charge_period = result.period_data[0]
+    assert charge_period.energy.battery_charged > 0
+    assert charge_period.energy.home_consumption == pytest.approx(1.3)
+    assert charge_period.energy.battery_discharged == pytest.approx(0.0)
+    assert charge_period.energy.grid_imported == pytest.approx(
+        1.3 + charge_period.energy.battery_charged
+    )
+
+
+def test_solar_charging_from_floor_adds_no_standby_to_load():
+    """At the floor, passive solar charging leaves measured load at base load."""
+    settings = _battery_settings(
+        standby_loss_kw=0.3,
+        min_action_profit_threshold=999.0,
+    )
+
+    result = optimize_battery_schedule(
+        buy_price=[1.0],
+        sell_price=[0.5],
+        home_consumption=[1.0],
+        solar_production=[3.0],
+        initial_soe=settings.min_soe_kwh,
+        battery_settings=settings,
+        period_duration_hours=1.0,
+    )
+
+    energy = result.period_data[0].energy
+    assert energy.home_consumption == pytest.approx(1.0)
+    assert energy.battery_charged > 0
 
 
 def test_battery_settings_accepts_standby_loss_kw_via_camel_case():

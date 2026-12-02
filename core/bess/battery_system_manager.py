@@ -933,6 +933,13 @@ class BatterySystemManager:
         ]
         results = []
 
+        daily_view = None
+        try:
+            daily_view = self.get_current_daily_view()
+        except Exception as e:
+            logger.warning("Failed to fetch daily view for comparison: %s", e)
+        standby_online = self._standby_online_by_period(daily_view)
+
         for name in strategy_names:
             entry: dict = {
                 "name": name,
@@ -944,13 +951,17 @@ class BatterySystemManager:
             }
             try:
                 if name == "sensor":
-                    forecast = self.controller.get_estimated_consumption()
+                    forecast = self._online_reading_to_base_load(
+                        self.controller.get_estimated_consumption()
+                    )
                 elif name == "fixed":
-                    quarterly = self.home_settings.default_hourly / 4.0
-                    forecast = [quarterly] * 96
+                    forecast = self._online_reading_to_base_load(
+                        [self.home_settings.default_hourly / 4.0] * 96
+                    )
                 elif name == "fixed_planned_events":
-                    quarterly = self.home_settings.default_hourly / 4.0
-                    forecast = [quarterly] * 96
+                    forecast = self._online_reading_to_base_load(
+                        [self.home_settings.default_hourly / 4.0] * 96
+                    )
                     try:
                         solar = (
                             self._solar_predictions
@@ -968,6 +979,12 @@ class BatterySystemManager:
                 else:
                     continue
 
+                if standby_online is not None:
+                    standby_kwh = self.battery_settings.standby_loss_kw / 4.0
+                    forecast = [
+                        v + standby_kwh if online else v
+                        for v, online in zip(forecast, standby_online, strict=False)
+                    ]
                 entry["forecast"] = forecast
                 entry["total_kwh"] = sum(forecast)
                 entry["available"] = True
@@ -980,7 +997,8 @@ class BatterySystemManager:
         actual_hourly: list[float | None] = [None] * 24
         actual_hours = 0
         try:
-            daily_view = self.get_current_daily_view()
+            if daily_view is None:
+                raise ValueError("daily view unavailable")
             for hour in range(24):
                 base = hour * 4
                 # Only include hours where all 4 quarter-periods have actual data
@@ -1006,6 +1024,25 @@ class BatterySystemManager:
             "actual_hours_available": actual_hours,
         }
 
+    def _standby_online_by_period(self, daily_view: Any) -> list[bool] | None:
+        """Whether each period's load includes standby: pack above the floor or
+        grid-charging. Uses actual state for elapsed periods and the plan's
+        state for future ones. None when no daily view is available."""
+        if daily_view is None:
+            return None
+        settings = self.battery_settings
+        threshold = settings.min_soe_kwh + settings.total_capacity * 0.01
+        online = [
+            p.energy.battery_soe_start > threshold or p.energy.grid_to_battery > 0.01
+            for p in daily_view.periods[:96]
+        ]
+        return online + [False] * (96 - len(online))
+
+    def _online_reading_to_base_load(self, forecast: list[float]) -> list[float]:
+        """Convert a forecast of measured load (online battery) to base load."""
+        standby_kwh = self.battery_settings.standby_loss_kw / 4.0
+        return [max(0.0, v - standby_kwh) for v in forecast]
+
     def _get_consumption_forecast(self) -> list[float]:
         """Get consumption forecast based on the configured strategy.
 
@@ -1018,11 +1055,14 @@ class BatterySystemManager:
         strategy = self.home_settings.consumption_strategy
 
         if strategy == "sensor":
-            return self.controller.get_estimated_consumption()
+            return self._online_reading_to_base_load(
+                self.controller.get_estimated_consumption()
+            )
 
         if strategy == "fixed":
-            quarterly = self.home_settings.default_hourly / 4.0
-            return [quarterly] * 96
+            return self._online_reading_to_base_load(
+                [self.home_settings.default_hourly / 4.0] * 96
+            )
 
         if strategy == "influxdb_7d_avg":
             return self._get_influxdb_7d_avg_forecast()
@@ -1039,7 +1079,6 @@ class BatterySystemManager:
                 )
                 return result
             except HAStatisticsUnavailableError as e:
-                quarterly = self.home_settings.default_hourly / 4.0
                 logger.warning(
                     "HA statistics unavailable (%s), falling back to fixed "
                     "profile (%.1f kWh/h) until sufficient data accumulates",
@@ -1058,7 +1097,9 @@ class BatterySystemManager:
                         ),
                         error=e,
                     )
-                return [quarterly] * 96
+                return self._online_reading_to_base_load(
+                    [self.home_settings.default_hourly / 4.0] * 96
+                )
 
         raise ValueError(f"Unknown consumption_strategy: '{strategy}'")
 
@@ -1114,6 +1155,12 @@ class BatterySystemManager:
 
         today = time_utils.today()
         day_profiles: list[list[float]] = []
+        tz = time_utils.TIMEZONE
+        standby_fractions = self._standby_fraction_by_hour(
+            datetime.combine(today - timedelta(days=7), datetime.min.time(), tzinfo=tz),
+            datetime.combine(today, datetime.min.time(), tzinfo=tz),
+        )
+        standby_kwh_per_period = self.battery_settings.standby_loss_kw / 4.0
 
         for days_back in range(1, 8):
             target_date = today - timedelta(days=days_back)
@@ -1133,7 +1180,20 @@ class BatterySystemManager:
             periods_found = 0
             for period in range(96):
                 if period in period_data and sensor_key in period_data[period]:
-                    profile[period] = period_data[period][sensor_key]
+                    if standby_fractions:
+                        hour_start = datetime.combine(
+                            target_date, datetime.min.time(), tzinfo=tz
+                        ) + timedelta(hours=period // 4)
+                        fraction = standby_fractions.get(int(hour_start.timestamp()))
+                        if fraction is None:
+                            continue
+                    else:
+                        fraction = 1.0
+                    profile[period] = max(
+                        0.0,
+                        period_data[period][sensor_key]
+                        - standby_kwh_per_period * fraction,
+                    )
                     periods_found += 1
 
             if periods_found >= 48:  # At least half a day of data
@@ -1160,13 +1220,104 @@ class BatterySystemManager:
 
         return avg_profile
 
+    def _fetch_hourly_statistics(
+        self, sensor_key: str, types: list[str], start_dt: datetime, end_dt: datetime
+    ) -> dict[int, dict]:
+        """Hourly HA statistics for a sensor key, keyed by hour-start epoch seconds.
+
+        Returns an empty dict when the sensor is not configured or has no data.
+        """
+        try:
+            entity_id, _ = self._controller._resolve_entity_id(sensor_key)
+        except ValueError:
+            return {}
+        if not entity_id.startswith("sensor."):
+            entity_id = f"sensor.{entity_id}"
+        statistic_id = entity_id
+        for attempt in range(2):
+            result = self._controller.get_statistics_during_period(
+                statistic_ids=[statistic_id],
+                start_time=start_dt.isoformat(),
+                end_time=end_dt.isoformat(),
+                period="hour",
+                types=types,
+            )
+            entries = result.get(statistic_id, [])
+            if entries or attempt == 1:
+                break
+            discovered = self._controller.find_statistic_id(entity_id)
+            if not discovered or discovered == statistic_id:
+                break
+            statistic_id = discovered
+        by_hour: dict[int, dict] = {}
+        for entry in entries:
+            start_val = entry.get("start")
+            if start_val is None:
+                continue
+            ts = start_val / 1000 if start_val > 1e12 else start_val
+            by_hour[int(ts)] = entry
+        return by_hour
+
+    def _standby_fraction_by_hour(
+        self, start_dt: datetime, end_dt: datetime
+    ) -> dict[int, float]:
+        """Share of an hour's measured load that included standby loss.
+
+        1.0 when the pack was online (above the floor or grid-charging), 0.0 when
+        resting at the floor or solar-charging from it, 0.5 for hours crossing
+        the floor. Hours without SOC data are absent. When no SOC statistics
+        exist at all every hour in the load history is assumed online.
+        """
+        soc = self._fetch_hourly_statistics(
+            "battery_soc", ["min", "max"], start_dt, end_dt
+        )
+        if not soc:
+            self._runtime_failure_tracker.record_failure_once(
+                category="HA_STATISTICS_NO_SOC",
+                operation=(
+                    "Consumption forecast: no battery SOC history in HA, "
+                    "assuming the battery was online when removing standby loss"
+                ),
+                error=HAStatisticsUnavailableError("No SOC statistics"),
+            )
+            return {}
+        charged = self._fetch_hourly_statistics(
+            "lifetime_battery_charged", ["change"], start_dt, end_dt
+        )
+        solar = self._fetch_hourly_statistics(
+            "lifetime_solar_energy", ["change"], start_dt, end_dt
+        )
+        threshold = self.battery_settings.min_soc + 1.0
+        fractions: dict[int, float] = {}
+        for hour_ts, entry in soc.items():
+            soc_min, soc_max = entry.get("min"), entry.get("max")
+            if soc_min is None or soc_max is None:
+                continue
+            online = soc_min > threshold
+            if soc_max <= threshold:
+                fraction = 0.0
+            elif online:
+                fraction = 1.0
+            else:
+                fraction = 0.5
+            charged_kwh = (charged.get(hour_ts) or {}).get("change") or 0.0
+            if charged_kwh > 0.1:
+                solar_kwh = (solar.get(hour_ts) or {}).get("change") or 0.0
+                if solar and charged_kwh - solar_kwh > 0.1:
+                    fraction = 1.0
+                else:
+                    fraction = 1.0 if online else 0.0
+            fractions[hour_ts] = fraction
+        return fractions
+
     def _get_ha_statistics_forecast(
         self, target_date: date | None = None
     ) -> list[float]:
         """Get consumption forecast from HA Recorder long-term statistics.
 
         Queries the last 4 weeks of hourly energy statistics for the load
-        consumption sensor and builds a time-of-day-shaped profile for the
+        consumption sensor, converts each hour to base load (standby loss
+        removed according to the battery state then, see ADR-0005), and builds a time-of-day-shaped profile for the
         day type (weekday, or weekend/public holiday) of ``target_date``
         (default today). Each hour is the median across days of that type, so
         one-off loads (EV charging, sauna) do not distort the forecast. If
@@ -1241,6 +1392,8 @@ class BatterySystemManager:
             weekend: {h: [] for h in range(24)} for weekend in (False, True)
         }
         days_seen: dict[bool, set[date]] = {False: set(), True: set()}
+        standby_fractions = self._standby_fraction_by_hour(start_dt, end_dt)
+        standby_kwh_per_hour = self.battery_settings.standby_loss_kw
         for entry in stats:
             change = entry.get("change")
             if change is None:
@@ -1255,8 +1408,17 @@ class BatterySystemManager:
                     dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(tz)
                 else:
                     dt = datetime.fromisoformat(str(start_val)).astimezone(tz)
+                if standby_fractions:
+                    fraction = standby_fractions.get(
+                        int(dt.replace(minute=0, second=0).timestamp())
+                    )
+                    if fraction is None:
+                        continue
+                else:
+                    fraction = 1.0
+                base_load = max(0.0, float(change) - standby_kwh_per_hour * fraction)
                 weekend = is_weekend_day(dt.date())
-                buckets[weekend][dt.hour].append(float(change))
+                buckets[weekend][dt.hour].append(base_load)
                 days_seen[weekend].add(dt.date())
             except (ValueError, TypeError, OverflowError):
                 continue

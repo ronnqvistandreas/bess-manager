@@ -325,45 +325,87 @@ class TestHAStatisticsDispatch:
         assert all(v == 4.0 / 4.0 for v in result)
 
 
-class TestStandbyLossNotSubtractedFromForecast:
-    """Consumption forecasts use raw sensor values. Standby is handled inside
-    the DP via SOE-aware home_consumption, not by subtracting from history.
-    """
+class TestForecastIsBaseLoad:
+    """History is converted to base load (consumption excluding standby loss)
+    according to the battery state in each historical hour (ADR-0005)."""
 
-    def _manager_with_standby(
-        self, standby_loss_kw: float, hourly_kwh: float = 2.0
-    ) -> BatterySystemManager:
-        hourly_pattern = [hourly_kwh] * 24
-        stats = _make_hourly_stats(hourly_pattern)
+    @staticmethod
+    def _soc_stats(soc_min: float, soc_max: float) -> list[dict]:
+        entries = _make_hourly_stats([0.0] * 24)
+        return [
+            {"start": e["start"], "end": e["end"], "min": soc_min, "max": soc_max}
+            for e in entries
+        ]
+
+    def _forecast(
+        self, soc: list[dict] | None, extra: dict | None = None
+    ) -> tuple[BatterySystemManager, list[float]]:
+        stats = {"sensor.load_energy_total": _make_hourly_stats([2.0] * 24)}
+        if soc is not None:
+            stats["sensor.soc"] = soc
+        stats.update(extra or {})
         controller = MockHomeAssistantController()
-        stat_id = "sensor.load_energy_total"
-        manager = _create_manager_with_stats(controller, {stat_id: stats})
-        manager.battery_settings.standby_loss_kw = standby_loss_kw
-        manager.home_settings.default_hourly = 1.0
-        return manager
-
-    def test_ha_statistics_forecast_keeps_raw_sensor_values(self):
-        """standby_loss_kw must not be subtracted from HA statistics samples."""
-        manager = self._manager_with_standby(standby_loss_kw=0.3, hourly_kwh=2.0)
-
+        manager = _create_manager_with_stats(controller, stats)
+        controller.sensors["battery_soc"] = "sensor.soc"
+        controller.sensors["lifetime_battery_charged"] = "sensor.charged"
+        controller.sensors["lifetime_solar_energy"] = "sensor.solar"
+        manager.battery_settings.standby_loss_kw = 0.3
         with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
             mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
             mock_tu.TIMEZONE = TIMEZONE
-            result = manager._get_ha_statistics_forecast()
+            return manager, manager._get_ha_statistics_forecast()
 
-        # 2.0 kWh/h → 0.5 kWh/qh, unmodified
-        assert all(abs(v - 0.5) < 0.001 for v in result)
+    def test_history_at_floor_is_already_base_load(self):
+        _, result = self._forecast(self._soc_stats(10.0, 10.0))
+        assert abs(sum(result) - 48.0) < 0.01
 
-    def test_no_correction_when_standby_loss_is_zero(self):
-        """With standby_loss_kw=0, forecast is unmodified."""
-        manager = self._manager_with_standby(standby_loss_kw=0.0, hourly_kwh=2.0)
+    def test_history_online_has_standby_removed(self):
+        _, result = self._forecast(self._soc_stats(50.0, 50.0))
+        assert abs(sum(result) - 24 * 1.7) < 0.01
 
-        with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
-            mock_tu.today.return_value = datetime(2026, 5, 12, tzinfo=TIMEZONE).date()
-            mock_tu.TIMEZONE = TIMEZONE
-            result = manager._get_ha_statistics_forecast()
+    def test_hour_crossing_floor_has_half_standby_removed(self):
+        _, result = self._forecast(self._soc_stats(10.0, 50.0))
+        assert abs(sum(result) - 24 * 1.85) < 0.01
 
-        assert all(abs(v - 0.5) < 0.001 for v in result)
+    def test_solar_charging_at_floor_is_base_load(self):
+        charged = [
+            {"start": e["start"], "change": 1.0} for e in _make_hourly_stats([0.0] * 24)
+        ]
+        solar = [{**c, "change": 2.0} for c in charged]
+        _, result = self._forecast(
+            self._soc_stats(10.0, 30.0),
+            {"sensor.charged": charged, "sensor.solar": solar},
+        )
+        assert abs(sum(result) - 48.0) < 0.01
+
+    def test_grid_charging_hour_counts_as_online(self):
+        charged = [
+            {"start": e["start"], "change": 1.0} for e in _make_hourly_stats([0.0] * 24)
+        ]
+        solar = [{**c, "change": 0.0} for c in charged]
+        _, result = self._forecast(
+            self._soc_stats(10.0, 30.0),
+            {"sensor.charged": charged, "sensor.solar": solar},
+        )
+        assert abs(sum(result) - 24 * 1.7) < 0.01
+
+    def test_missing_soc_assumes_online_and_raises_notice(self):
+        manager, result = self._forecast(None)
+        assert abs(sum(result) - 24 * 1.7) < 0.01
+        assert manager._runtime_failure_tracker.has_active_failure(
+            "HA_STATISTICS_NO_SOC"
+        )
+
+    def test_hour_without_soc_is_dropped(self):
+        soc = [e for e in self._soc_stats(50.0, 50.0) if True]
+        # Drop hour 3 on every day: that hour has no samples, others stay.
+        soc = [
+            e
+            for e in soc
+            if datetime.fromtimestamp(e["start"] / 1000, tz=TIMEZONE).hour != 3
+        ]
+        _, result = self._forecast(soc)
+        assert result[12] == 0.0 and abs(result[0] - 1.7 / 4) < 0.001
 
 
 def _make_dated_stats(
@@ -508,3 +550,13 @@ class TestTomorrowConsumptionForecast:
         today_forecast = [0.2] * 96
         result = self._tomorrow(manager, datetime(2026, 5, 15).date(), today_forecast)
         assert result == today_forecast
+
+
+def test_charging_hours_without_solar_statistics_count_as_solar_charged():
+    charged = [
+        {"start": e["start"], "change": 1.0} for e in _make_hourly_stats([0.0] * 24)
+    ]
+    _, result = TestForecastIsBaseLoad()._forecast(
+        TestForecastIsBaseLoad._soc_stats(10.0, 30.0), {"sensor.charged": charged}
+    )
+    assert abs(sum(result) - 48.0) < 0.01

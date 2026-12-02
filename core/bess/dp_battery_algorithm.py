@@ -168,18 +168,25 @@ def _idle_battery_flows(
     return battery_charged, 0.0
 
 
-def _soe_aware_home_consumption(
-    forecast_kwh: float,
+def _planned_home_consumption(
+    base_load_kwh: float,
     soe: float,
+    power: float,
     battery_settings: BatterySettings,
     dt: float,
 ) -> float:
-    """At the reserve floor, measured load excludes inverter standby."""
+    """Base load plus standby wherever measured consumption includes standby.
+
+    Standby shows up in the load while the pack is online above the reserve floor
+    and while grid charging. At the floor without grid charging it does not.
+    """
     if battery_settings.standby_loss_kw <= POWER_TOLERANCE_KW:
-        return forecast_kwh
-    if soe > battery_settings.min_soe_kwh + POWER_TOLERANCE_KW:
-        return forecast_kwh
-    return max(0.0, forecast_kwh - battery_settings.standby_loss_kw * dt)
+        return base_load_kwh
+    online = soe > battery_settings.min_soe_kwh + POWER_TOLERANCE_KW
+    grid_charging = power > POWER_TOLERANCE_KW
+    if online or grid_charging:
+        return base_load_kwh + battery_settings.standby_loss_kw * dt
+    return base_load_kwh
 
 
 def _apply_standby_loss(
@@ -229,8 +236,8 @@ def _state_transition(
     the economically correct baseline: free solar energy is more valuable stored
     for later use than exported at the (typically lower) sell price.
     """
-    home_consumption = _soe_aware_home_consumption(
-        home_consumption, soe, battery_settings, dt
+    home_consumption = _planned_home_consumption(
+        home_consumption, soe, power, battery_settings, dt
     )
     if power > POWER_TOLERANCE_KW:  # Charging
         # Energy stored = power throughput x charging efficiency
@@ -259,9 +266,10 @@ def _state_transition(
         battery_settings.max_soe_kwh, max(battery_settings.min_soe_kwh, next_soe)
     )
 
-    # Discharge already serves AC load (including standby). Extra pack debit
-    # would double-count. IDLE/charge still debit the uncovered AC deficit.
-    if power < -POWER_TOLERANCE_KW:
+    # Discharge already serves AC load (including standby) and grid charging
+    # draws standby from the grid, so neither debits the pack again. IDLE
+    # debits the uncovered AC deficit.
+    if abs(power) > POWER_TOLERANCE_KW:
         standby_drain = 0.0
     else:
         ac_deficit = max(0.0, home_consumption - solar_production)
@@ -337,8 +345,8 @@ def _compute_reward(
     """
     current_buy_price = buy_price[period]
     current_sell_price = sell_price[period]
-    home_consumption = _soe_aware_home_consumption(
-        home_consumption, soe, battery_settings, dt
+    home_consumption = _planned_home_consumption(
+        home_consumption, soe, power, battery_settings, dt
     )
     strategic_soe = next_soe + standby_drain_kwh
 
@@ -475,8 +483,8 @@ def _build_period_data(
     """
     current_buy_price = buy_price[period]
     current_sell_price = sell_price[period]
-    home_consumption = _soe_aware_home_consumption(
-        home_consumption, soe, battery_settings, dt
+    home_consumption = _planned_home_consumption(
+        home_consumption, soe, power, battery_settings, dt
     )
     strategic_soe = next_soe + standby_drain_kwh
 
@@ -588,8 +596,8 @@ def _build_solar_export_period_data(
     """
     current_buy_price = buy_price[period]
     current_sell_price = sell_price[period]
-    home_consumption = _soe_aware_home_consumption(
-        home_consumption, soe, battery_settings, dt
+    home_consumption = _planned_home_consumption(
+        home_consumption, soe, 0.0, battery_settings, dt
     )
 
     grid_imported = max(0.0, home_consumption - standby_drain_kwh)
@@ -919,8 +927,8 @@ def _run_dynamic_programming(
             # Primary driver is holding at the floor to skip night/low-solar pack debit.
             _solar_export_selected = False
             if forced_cycle is None and solar_production[t] > POWER_TOLERANCE_KW * dt:
-                se_home = _soe_aware_home_consumption(
-                    home_consumption[t], soe, battery_settings, dt
+                se_home = _planned_home_consumption(
+                    home_consumption[t], soe, 0.0, battery_settings, dt
                 )
                 se_deficit = max(0.0, se_home - solar_production[t])
                 se_next_soe, se_drain = _apply_standby_loss(
@@ -995,8 +1003,8 @@ def _run_dynamic_programming(
                     solar_production=solar_production[t],
                     home_consumption=home_consumption[t],
                 )
-                idle_home = _soe_aware_home_consumption(
-                    home_consumption[t], soe, battery_settings, dt
+                idle_home = _planned_home_consumption(
+                    home_consumption[t], soe, 0.0, battery_settings, dt
                 )
                 strategic_soe = idle_next_soe + idle_standby_drain
                 idle_passive_stored = strategic_soe - soe
@@ -1109,8 +1117,8 @@ def _create_idle_schedule(
     current_cost_basis = battery_settings.cycle_cost_per_kwh
 
     for t in range(horizon):
-        home_t = _soe_aware_home_consumption(
-            home_consumption[t], current_soe, battery_settings, dt
+        home_t = _planned_home_consumption(
+            home_consumption[t], current_soe, 0.0, battery_settings, dt
         )
         # Passive solar charging: excess solar goes to battery, overflow to grid
         next_soe, standby_drain = _state_transition(
@@ -1333,8 +1341,8 @@ def optimize_battery_schedule(
         cost_basis = stored.decision.cost_basis
 
         if stored.decision.strategic_intent == StrategicIntent.SOLAR_EXPORT.value:
-            se_home = _soe_aware_home_consumption(
-                home_consumption[t], current_soe, battery_settings, dt
+            se_home = _planned_home_consumption(
+                home_consumption[t], current_soe, 0.0, battery_settings, dt
             )
             se_deficit = max(0.0, se_home - solar_production[t])
             next_soe, standby_drain = _apply_standby_loss(
