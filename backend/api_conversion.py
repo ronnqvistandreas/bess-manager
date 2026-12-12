@@ -19,7 +19,7 @@ from typing import Any
 
 # Fields required at startup by build_system_settings().  Adding a key here
 # makes it required in the bootstrap defaults and in contract tests.
-# Note: charging_power_rate, efficiency_charge, efficiency_discharge are also
+# Note: efficiency_charge, efficiency_discharge are also
 # in the store but have defaults and are not required at startup.
 BATTERY_STORE_TO_API: dict[str, str] = {
     "total_capacity": "totalCapacity",

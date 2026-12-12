@@ -9,21 +9,6 @@
 
 **Description**: Discharge power seems to always be 100% leading to higher export than intended during EXPORT_ARBITRAGE operations.
 
-### **Charging power rate setting has no effect**
-
-**Impact**: Medium | **Effort**: Medium | **Dependencies**: `inverter_controller.py`, `battery_system_manager.py`, `power_monitor.py`
-
-**Description**: The `charging_power_rate` setting (default 40%) is overridden every cycle by `adjust_charging_power()`, which reads `charge_rate` from `INTENT_TO_CONTROL` — always 0 or 100. The configured value is only used as the initial `target_charging_power_pct` in `HomePowerMonitor`, but is immediately overwritten by the first `adjust_charging_power()` call. This affects all platforms.
-
-**User-reported symptom**: Log shows "charging power 40%" but the inverter always charges at 100%.
-
-**Options to consider**:
-1. Remove the setting entirely if per-intent 0/100 is the intended design (and update UI to not show a configurable value)
-2. Use the setting as an actual cap: `charge_rate = min(intent_charge_rate, configured_rate)`
-3. Make `INTENT_TO_CONTROL` use the configured rate instead of hardcoded 100 for charging intents
-
-**Files**: `core/bess/inverter_controller.py` (lines 33-47), `core/bess/battery_system_manager.py` (lines 2538-2548), `core/bess/power_monitor.py` (line 67), `core/bess/settings.py` (line 54)
-
 ## 🟡 **HIGH PRIORITY** (Core Functionality)
 
 ### **Add SolaX Modbus inverter support**
@@ -493,26 +478,6 @@ This eliminates the `required_methods` parameter entirely and makes the policy s
 **Files**: `core/bess/health_check.py`, `core/bess/power_monitor.py`, `core/bess/health_check.py` (all `perform_health_check()` call sites)
 
 ---
-
-### Move `charging_power_rate` out of `BatterySettings`
-
-**Impact**: Low | **Effort**: Medium | **Dependencies**: `power_monitor.py`, `settings_store.py`, migration
-
-**Description**: `charging_power_rate` is stored in `BatterySettings` but it is not a battery hardware characteristic — it is a live Growatt number entity (`battery_charge_power_limit`) that is read and written via HA at runtime. It ended up in `BatterySettings` only because `power_monitor.py` needs an initial value before HA is read. That is weak justification for treating it as a user-facing battery setting.
-
-**What needs to change**:
-
-- Remove `charging_power_rate` from `BatterySettings` dataclass (`core/bess/settings.py`)
-- Update `power_monitor.py` to use a local constant or read the initial value from HA directly
-- Update schema migration in `settings_store.py` (remove from battery section, or move to growatt section)
-- Verify `_BATTERY_MODEL_ATTRS` in `api.py` updates automatically (it is derived from the dataclass, so it will)
-- Update any tests that reference `battery_settings.charging_power_rate`
-
-**Files**: `core/bess/settings.py`, `core/bess/power_monitor.py`, `backend/settings_store.py`
-
----
-
-
 
 ### FormattingContext Architecture
 

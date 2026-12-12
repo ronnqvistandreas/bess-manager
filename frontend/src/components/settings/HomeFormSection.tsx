@@ -111,7 +111,7 @@ export function HomeFormSection({ form, onChange, sensors }: Props) {
               {numField('Voltage', form.voltage,
                 v => onChange({ ...form, voltage: Math.round(v) }), { unit: 'V', min: 100, step: 1 })}
               {numField('Safety Margin Factor', form.safetyMarginFactor,
-                v => onChange({ ...form, safetyMarginFactor: v }), { min: 0, max: 2, step: 0.05 })}
+                v => onChange({ ...form, safetyMarginFactor: v }), { min: 0.05, max: 1, step: 0.05 })}
             </div>
             <div className="pt-1">
               {radioGroup(

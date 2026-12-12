@@ -39,6 +39,7 @@ const SetupWizardPage: React.FC = () => {
     minSoc: 15,
     maxSoc: 95,
     maxChargeDischargePowerKw: 15.0,
+    maxGridChargePowerKw: 15.0,
     cycleCostPerKwh: 0.50,
     efficiencyCharge: 97,
     efficiencyDischarge: 97,

@@ -19,7 +19,6 @@ const SavingsPage: React.FC = () => {
     maxChargePowerKw: batterySettings?.maxChargePowerKw || 6,      
     maxDischargePowerKw: batterySettings?.maxDischargePowerKw || 6, 
     cycleCostPerKwh: batterySettings?.cycleCostPerKwh || 10,       
-    chargingPowerRate: batterySettings?.chargingPowerRate || 90,
     minSoc: batterySettings?.minSoc || 20,                        
     maxSoc: batterySettings?.maxSoc || 95,                        
     efficiencyCharge: batterySettings?.efficiencyCharge || 95,    

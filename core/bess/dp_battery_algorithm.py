@@ -189,6 +189,17 @@ def _planned_home_consumption(
     return base_load_kwh
 
 
+def _grid_charge_kwh(
+    power: float,
+    dt: float,
+    solar_production: float,
+    planned_home_consumption: float,
+) -> float:
+    """Energy a charge action draws from the grid after surplus solar is used."""
+    solar_available = max(0.0, solar_production - planned_home_consumption)
+    return max(0.0, power * dt - min(solar_available, power * dt))
+
+
 def _apply_standby_loss(
     soe: float,
     battery_settings: BatterySettings,
@@ -376,7 +387,9 @@ def _compute_reward(
 
         solar_available = max(0, solar_production - home_consumption)
         solar_to_battery = min(solar_available, power * dt)
-        grid_to_battery = max(0, (power * dt) - solar_to_battery)
+        grid_to_battery = _grid_charge_kwh(
+            power, dt, solar_production, home_consumption
+        )
         grid_energy_cost = grid_to_battery * current_buy_price
         solar_opportunity_cost = solar_to_battery * current_sell_price
         total_new_cost = grid_energy_cost + solar_opportunity_cost + battery_wear_cost
@@ -876,6 +889,19 @@ def _run_dynamic_programming(
                         available_capacity / dt / battery_settings.efficiency_charge
                     )
                     if power > max_charge_power:
+                        continue
+
+                    # Same grid share that _compute_reward prices
+                    if (
+                        _grid_charge_kwh(
+                            power, dt, solar_production[t], home_consumption[t]
+                        )
+                        > (
+                            battery_settings.max_grid_charge_power_kw
+                            + POWER_TOLERANCE_KW
+                        )
+                        * dt
+                    ):
                         continue
                 # else: IDLE (near-zero power) - no physical constraints to check
 

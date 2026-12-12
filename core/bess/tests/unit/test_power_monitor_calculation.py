@@ -68,7 +68,6 @@ def standard_settings():
     )
     battery = BatterySettings(
         max_charge_power_kw=15.0,  # 15kW max charge power
-        charging_power_rate=98,  # Default 98% target
     )
     return home, battery
 
@@ -80,14 +79,14 @@ def test_available_power_calculation_user_scenario(standard_settings):
     - 25A fuse, 230V, 95% safety margin
     - 15kW max battery charge power
     - Current loads: L1=1541W, L2=1449W, L3=1840W (most loaded)
-    - Target charging: 98%
+    - Target charging: 100%
 
     Expected behavior:
     - Max power per phase with safety: 230V * 25A * 0.95 = 5,462.5W
     - Available on phase 3: 5,462.5W - 1,840W = 3,622.5W
     - Max battery power per phase: 15kW / 3 = 5,000W
     - Available as % of battery max: (3,622.5 / 5,000) * 100 = 72.45%
-    - Recommended: min(72.45%, 98%) = 72.45%
+    - Recommended: min(72.45%, 100%) = 72.45%
     """
     home, battery = standard_settings
 
@@ -142,10 +141,10 @@ def test_zero_household_load_allows_full_charging(standard_settings):
     # Available power per phase: 5,462.5W (full capacity with safety margin)
     # Max battery power per phase: 5,000W
     # Available %: (5,462.5 / 5,000) * 100 = 109.25%
-    # But limited by target charging (98%)
+    # But limited by target charging (100%)
     assert (
-        abs(available_pct - 98.0) < 0.1
-    ), f"Expected 98% (target limit), got {available_pct:.2f}%"
+        abs(available_pct - 100.0) < 0.1
+    ), f"Expected 100% (target limit), got {available_pct:.2f}%"
 
 
 def test_high_household_load_limits_charging(standard_settings):
@@ -255,12 +254,33 @@ def test_calculation_improvement_vs_old_algorithm(standard_settings):
     ), f"Expected >0.8kW improvement, got {improvement_kw:.2f}kW"
 
 
+@pytest.mark.parametrize(
+    "phase_currents_a",
+    [(0.0, 0.0, 0.0), (6.0, 4.0, 8.0), (10.0, 2.0, 20.0)],
+)
+def test_charge_percent_stays_within_fuse_headroom_for_a_9_5_kw_ceiling(
+    standard_settings, phase_currents_a
+):
+    home, _ = standard_settings
+    battery = BatterySettings(max_charge_power_kw=9.5)
+    controller = MockController(*phase_currents_a)
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    charge_pct = monitor.calculate_available_charging_power()
+
+    charge_per_phase_w = charge_pct / 100 * battery.max_charge_power_kw * 1000 / 3
+    busiest_phase_w = max(phase_currents_a) * home.voltage
+    fuse_limit_w = home.voltage * home.max_fuse_current * home.safety_margin
+    assert busiest_phase_w + charge_per_phase_w <= fuse_limit_w + 1
+    assert 0 <= charge_pct <= 100
+
+
 def test_different_battery_sizes(standard_settings):
     """Test that calculation works correctly with different battery max power."""
     home, _ = standard_settings
 
     # Test with smaller battery (10kW max)
-    battery_small = BatterySettings(max_charge_power_kw=10.0, charging_power_rate=98)
+    battery_small = BatterySettings(max_charge_power_kw=10.0)
 
     controller = MockController(
         l1_current=1541 / 230, l2_current=1449 / 230, l3_current=1840 / 230
@@ -272,15 +292,15 @@ def test_different_battery_sizes(standard_settings):
     # Available power: 3,622.5W
     # Max battery per phase: 10kW / 3 = 3,333W
     # Available %: (3,622.5 / 3,333) * 100 = 108.7%
-    # Limited by target (98%)
+    # Limited by target (100%)
     assert (
-        abs(available_pct - 98.0) < 0.5
-    ), f"Expected 98% (target limit), got {available_pct:.2f}%"
+        abs(available_pct - 100.0) < 0.5
+    ), f"Expected 100% (target limit), got {available_pct:.2f}%"
 
 
 def test_different_safety_margins():
     """Test that different safety margins affect available power correctly."""
-    battery = BatterySettings(max_charge_power_kw=15.0, charging_power_rate=98)
+    battery = BatterySettings(max_charge_power_kw=15.0)
 
     # Test with 98% safety margin (less conservative)
     home_98 = HomeSettings(max_fuse_current=25, voltage=230, safety_margin=0.98)
@@ -332,7 +352,6 @@ def single_phase_settings():
     )
     battery = BatterySettings(
         max_charge_power_kw=15.0,
-        charging_power_rate=98,
     )
     return home, battery
 
@@ -403,7 +422,7 @@ def test_single_phase_fuse_protection(single_phase_settings):
     # Available power: 5,462.5W
     # Battery max (single phase): 15,000W
     # Available %: (5,462.5 / 15,000) * 100 = 36.42%
-    # Limited by this (less than target 98%)
+    # Limited by this (less than target 100%)
     expected_pct = 36.42
     assert (
         abs(available_pct - expected_pct) < 0.1
@@ -467,7 +486,7 @@ def test_unavailable_phase_current_charges_at_target_rate(standard_settings):
 
     monitor.adjust_battery_charging()
 
-    assert controller.charging_power_rate == battery.charging_power_rate
+    assert controller.charging_power_rate == 100
 
 
 def test_stale_phase_currents_charge_at_target_rate(standard_settings):
@@ -480,7 +499,7 @@ def test_stale_phase_currents_charge_at_target_rate(standard_settings):
 
     monitor.adjust_battery_charging()
 
-    assert controller.charging_power_rate == battery.charging_power_rate
+    assert controller.charging_power_rate == 100
 
 
 def test_fresh_phase_currents_still_limit_charging(standard_settings):
@@ -493,7 +512,7 @@ def test_fresh_phase_currents_still_limit_charging(standard_settings):
 
     monitor.adjust_battery_charging()
 
-    assert controller.charging_power_rate < battery.charging_power_rate
+    assert controller.charging_power_rate < 100
 
 
 def test_phase_currents_with_no_report_time_charge_at_target_rate(standard_settings):
@@ -506,7 +525,7 @@ def test_phase_currents_with_no_report_time_charge_at_target_rate(standard_setti
 
     monitor.adjust_battery_charging()
 
-    assert controller.charging_power_rate == battery.charging_power_rate
+    assert controller.charging_power_rate == 100
 
 
 def test_health_is_error_when_phase_currents_are_stale(standard_settings):

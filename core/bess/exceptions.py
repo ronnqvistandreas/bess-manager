@@ -57,3 +57,14 @@ class BatteryUnresponsiveError(BESSException):
             "needed; cold weather can also block charging."
         )
         self.missed_periods = missed_periods
+
+
+class InvalidSafetyMarginError(BESSException):
+    """Raised when the fuse safety margin is not a fraction of the fuse rating."""
+
+    def __init__(self, value: float):
+        super().__init__(
+            f"safety_margin must be a fraction above 0 and at most 1 of the fuse "
+            f"rating (for example 0.9 for 90%), got {value}"
+        )
+        self.value = value

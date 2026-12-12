@@ -25,6 +25,7 @@ interface InverterStatus {
   gridPower: number;
   chargeStopSoc: number;
   dischargeStopSoc: number;
+  chargePowerRate: number;
   dischargePowerRate: number;
   maxChargingPower: number;
   maxDischargingPower: number;
@@ -234,7 +235,6 @@ interface BatterySettings {
   maxChargePowerKw: number;
   maxDischargePowerKw: number;
   cycleCostPerKwh: number;
-  chargingPowerRate: number;
   dischargingPowerRate: number;
   efficiencyCharge: number;
   efficiencyDischarge: number;
@@ -666,7 +666,7 @@ const InverterStatusDashboard: React.FC = () => {
             },
             {
               label: "Charge Power Rate",
-              value: batterySettings?.chargingPowerRate || 0,
+              value: inverterStatus?.chargePowerRate || 0,
               unit: "%",
               icon: TrendingUp
             },

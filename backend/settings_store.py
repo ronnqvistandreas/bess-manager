@@ -379,6 +379,7 @@ class SettingsStore:
                 "max_soc": BATTERY_MAX_SOC,
                 "max_charge_power_kw": BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,
                 "max_discharge_power_kw": BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,
+                "max_grid_charge_power_kw": BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW,
                 "cycle_cost_per_kwh": BATTERY_CHARGE_CYCLE_COST,
                 "min_action_profit_threshold": BATTERY_MIN_ACTION_PROFIT_THRESHOLD,
             },
@@ -430,7 +431,6 @@ class SettingsStore:
         """
         from core.bess.settings import (
             BATTERY_CHARGE_CYCLE_COST,
-            BATTERY_DEFAULT_CHARGING_POWER_RATE,
             BATTERY_EFFICIENCY_CHARGE,
             BATTERY_EFFICIENCY_DISCHARGE,
             BATTERY_MIN_ACTION_PROFIT_THRESHOLD,
@@ -470,7 +470,6 @@ class SettingsStore:
             for key, default in (
                 ("cycle_cost_per_kwh", BATTERY_CHARGE_CYCLE_COST),
                 ("min_action_profit_threshold", BATTERY_MIN_ACTION_PROFIT_THRESHOLD),
-                ("charging_power_rate", BATTERY_DEFAULT_CHARGING_POWER_RATE),
                 ("efficiency_charge", BATTERY_EFFICIENCY_CHARGE),
                 ("efficiency_discharge", BATTERY_EFFICIENCY_DISCHARGE),
                 ("standby_loss_kw", BATTERY_STANDBY_LOSS_KW),
@@ -479,6 +478,23 @@ class SettingsStore:
                     battery[key] = default
                     logger.info("Schema migration: added battery.%s = %s", key, default)
                     changed = True
+
+            # Retired: the register percentage is no longer a setting; the
+            # ceiling is max_charge_power_kw.
+            if "charging_power_rate" in battery:
+                del battery["charging_power_rate"]
+                logger.info("Schema migration: dropped battery.charging_power_rate")
+                changed = True
+
+            if "max_grid_charge_power_kw" not in battery and (
+                "max_charge_power_kw" in battery
+            ):
+                battery["max_grid_charge_power_kw"] = battery["max_charge_power_kw"]
+                logger.info(
+                    "Schema migration: added battery.max_grid_charge_power_kw = %s",
+                    battery["max_grid_charge_power_kw"],
+                )
+                changed = True
 
             if changed:
                 self.data["battery"] = battery
@@ -501,6 +517,16 @@ class SettingsStore:
                     "Schema migration: renamed home.safety_margin_factor → home.safety_margin = %s",
                     home["safety_margin"],
                 )
+                changed = True
+
+            # Values above 1 (fraction of the fuse rating) used to be accepted and
+            # are now rejected on load; 1.0 is the equivalent unconstrained value.
+            if home.get("safety_margin", 1.0) > 1:
+                logger.warning(
+                    "Schema migration: home.safety_margin %s is above 1, set to 1.0",
+                    home["safety_margin"],
+                )
+                home["safety_margin"] = 1.0
                 changed = True
 
             # Add missing solar load-support fields with defaults

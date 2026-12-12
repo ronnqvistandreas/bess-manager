@@ -7,6 +7,7 @@ export interface BatteryForm {
   minSoc: number;
   maxSoc: number;
   maxChargeDischargePowerKw: number;
+  maxGridChargePowerKw: number;
   cycleCostPerKwh: number;
   efficiencyCharge: number;
   efficiencyDischarge: number;
@@ -47,12 +48,20 @@ export function BatteryFormSection({
 
       <SectionCard
         title="Power"
-        description="Maximum charge and discharge power available to the optimizer. Calculate from your battery's C-rate: e.g. 30 kWh × 0.5C = 15 kW."
+        description="Maximum charge and discharge power the battery accepts, as measured at the battery (the BMS limit, not the inverter's rated power). Charging at 100% in the inverter register delivers this power."
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {numField('Max Charge / Discharge Power', form.maxChargeDischargePowerKw,
             v => onChange({ ...form, maxChargeDischargePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
+          {!hideAdvanced && numField('Max Grid Charge Power', form.maxGridChargePowerKw,
+            v => onChange({ ...form, maxGridChargePowerKw: v }), { unit: 'kW', min: 0, step: 0.1 })}
         </div>
+        {!hideAdvanced && (
+          <p className="text-xs text-gray-500 dark:text-gray-400 pt-2">
+            Max Grid Charge Power: match ShinePhone → max charge power from grid. It caps only the
+            power drawn from the grid for charging; solar charging can still reach the max above.
+          </p>
+        )}
       </SectionCard>
 
       {/* Advanced settings collapsible — hidden in wizard mode since these

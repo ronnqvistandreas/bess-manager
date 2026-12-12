@@ -35,6 +35,7 @@ interface Toast {
 const EMPTY_BATTERY: BatteryForm = {
   totalCapacity: 0, minSoc: 0, maxSoc: 100,
   maxChargeDischargePowerKw: 0,
+  maxGridChargePowerKw: 0,
   cycleCostPerKwh: 0,
   efficiencyCharge: 97, efficiencyDischarge: 97,
   standbyLossKw: 0,
@@ -159,6 +160,7 @@ const SettingsPage: React.FC = () => {
         minSoc: bat_s.minSoc ?? 0,
         maxSoc: bat_s.maxSoc ?? 100,
         maxChargeDischargePowerKw: bat_s.maxChargePowerKw ?? 0,
+        maxGridChargePowerKw: bat_s.maxGridChargePowerKw ?? bat_s.maxChargePowerKw ?? 0,
         cycleCostPerKwh: bat_s.cycleCostPerKwh ?? 0,
         efficiencyCharge: bat_s.efficiencyCharge ?? 0.97,
         efficiencyDischarge: bat_s.efficiencyDischarge ?? 0.95,
@@ -447,6 +449,7 @@ const SettingsPage: React.FC = () => {
           maxSoc: batteryForm.maxSoc,
           maxChargePowerKw: batteryForm.maxChargeDischargePowerKw,
           maxDischargePowerKw: batteryForm.maxChargeDischargePowerKw,
+          maxGridChargePowerKw: batteryForm.maxGridChargePowerKw,
           cycleCostPerKwh: batteryForm.cycleCostPerKwh,
           minActionProfitThreshold: batteryForm.minActionProfit,
           efficiencyCharge: batteryForm.efficiencyCharge,

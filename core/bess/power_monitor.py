@@ -32,6 +32,8 @@ logger.setLevel(logging.INFO)
 # freshness is judged on the most recently reported phase, not on each phase.
 PHASE_CURRENT_MAX_AGE_S = 10 * 60
 
+FULL_CHARGING_POWER_PCT = 100
+
 
 class HomePowerMonitor:
     """Monitors home power consumption and manages battery charging."""
@@ -65,10 +67,9 @@ class HomePowerMonitor:
         # Max charging power in watts (convert from kW)
         self.max_charge_power_w = self.battery_settings.max_charge_power_kw * 1000
 
-        # Target charging power percentage - initialized from battery settings
-        # This can be modified by external components like inverter_controller
-        # to reflect the actual charging power needed for strategic intents
-        self.target_charging_power_pct = self.battery_settings.charging_power_rate
+        # Updated each period by update_target_charging_power() to the charge
+        # rate the strategic intent calls for
+        self.target_charging_power_pct = FULL_CHARGING_POWER_PCT
 
         log_message = (
             "Initialized HomePowerMonitor with:\n"

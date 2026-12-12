@@ -2,6 +2,7 @@
 
 import pytest
 
+from core.bess.exceptions import InvalidSafetyMarginError
 from core.bess.settings import (
     BatterySettings,
     HomeSettings,
@@ -289,6 +290,24 @@ def test_home_settings_phase_count_invalid():
 
     with pytest.raises(AssertionError, match="phase_count must be 1 or 3"):
         HomeSettings(phase_count=0)
+
+
+@pytest.mark.parametrize("safety_margin", [0.9, 1.0])
+def test_home_settings_accepts_safety_margin_up_to_one(safety_margin):
+    assert HomeSettings(safety_margin=safety_margin).safety_margin == safety_margin
+
+
+@pytest.mark.parametrize("safety_margin", [10, 1.05, 0, -0.5])
+def test_home_settings_rejects_safety_margin_outside_zero_to_one(safety_margin):
+    with pytest.raises(InvalidSafetyMarginError):
+        HomeSettings(safety_margin=safety_margin)
+
+
+def test_home_settings_update_rejects_invalid_safety_margin():
+    settings = HomeSettings()
+
+    with pytest.raises(InvalidSafetyMarginError):
+        settings.update(safetyMargin=10)
 
 
 def test_home_settings_update_phase_count():

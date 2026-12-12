@@ -8,6 +8,13 @@ Home Assistant add-on that optimizes battery schedules from spot prices, solar f
 Fixed kilowatt draw of the inverter/BMS while the pack is online above the reserve floor. An AC-side load (included in measured home consumption except while charging from solar, when it is taken from the incoming charge), not an unconditional pack bleed. Satisfied in order: solar first; then battery or grid depending on inverter work mode (`load_first` / `grid_first` / `idle` → battery before grid; `battery_first` → grid before battery). The pack is only debited when solar cannot cover the full AC need including standby. Configured via `standbyLossKw` (default zero).
 _Avoid_: Unconditional pack-side parasitic drain, internal consumption
 
+**Charge power ceiling (`maxChargePowerKw`)**:
+The most power the battery accepts, measured at the battery: the BMS limit, not the inverter's rated power. The optimizer never plans charging (or discharging, via `maxDischargePowerKw`) above it, and the inverter's 100% register setting delivers it. Measured by setting the charge register to a known percentage with BESS off and reading battery power.
+_Avoid_: Inverter rated power, charging power rate (the register percentage is a runtime command, not a setting)
+
+**Grid charge cap (`maxGridChargePowerKw`)**:
+Limit on the AC power drawn from the grid for charging, matching the inverter-side "max charge power from grid" setting (ShinePhone). Applies only to the grid share of a charge action; solar charging can still reach the charge power ceiling. Typically lower than the ceiling, because the cap is measured on the AC side before conversion losses.
+
 **Minimum reserve (`minSoe`)**:
 The lowest state of energy the optimizer may plan to use. Below this floor the pack does not discharge for load or standby; standby continues as an AC-side load served from solar or grid only.
 _Avoid_: Min SOC (percentage setting — distinct from the kWh floor derived from it), discharge stop SOC (the inverter setting, which BESS may move away from the reserve)

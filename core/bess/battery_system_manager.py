@@ -3411,12 +3411,12 @@ class BatterySystemManager:
     ║ Total Capacity                   ║ {self.battery_settings.total_capacity:>12.1f} kWh ║
     ║ Reserved Capacity                ║ {self.battery_settings.total_capacity * (self.battery_settings.min_soc / 100):>12.1f} kWh ║
     ║ Usable Capacity                  ║ {self.battery_settings.total_capacity * (1 - self.battery_settings.min_soc / 100):>12.1f} kWh ║
-    ║ Max Charge/Discharge Power       ║ {self.battery_settings.max_discharge_power_kw:>12.1f} kW  ║
+    ║ Max Discharge Power              ║ {self.battery_settings.max_discharge_power_kw:>12.1f} kW  ║
     ║ Charge Cycle Cost                ║ {self.battery_settings.cycle_cost_per_kwh:>12.2f} {self.home_settings.currency:>3s} ║
     ╠══════════════════════════════════╬══════════════════╣
     ║ Initial SOE                      ║ {self.battery_settings.total_capacity * (current_soc / 100):>12.1f} kWh ║
-    ║ Charging Power Rate              ║ {self.battery_settings.charging_power_rate:>12.1f} %   ║
-    ║ Charging Power                   ║ {(self.battery_settings.charging_power_rate / 100) * self.battery_settings.max_charge_power_kw:>12.1f} kW  ║
+    ║ Max Charge Power                 ║ {self.battery_settings.max_charge_power_kw:>12.1f} kW  ║
+    ║ Max Grid Charge Power            ║ {self.battery_settings.max_grid_charge_power_kw:>12.1f} kW  ║
     ║ Min Hourly Consumption           ║ {min_consumption:>12.1f} kWh ║
     ║ Max Hourly Consumption           ║ {max_consumption:>12.1f} kWh ║
     ║ Avg Hourly Consumption           ║ {avg_consumption:>12.1f} kWh ║

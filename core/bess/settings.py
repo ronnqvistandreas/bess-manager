@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.bess.exceptions import InvalidSafetyMarginError
+
 
 def _camel_to_snake(name: str) -> str:
     """Convert camelCase to snake_case.
@@ -51,7 +53,6 @@ BATTERY_CHARGE_CYCLE_COST = 0.40  # per kWh excl. VAT
 BATTERY_MIN_ACTION_PROFIT_THRESHOLD = (
     0.0  # fixed minimum profit threshold for any battery action (0.0 for tests)
 )
-BATTERY_DEFAULT_CHARGING_POWER_RATE = 40  # percentage
 BATTERY_EFFICIENCY_CHARGE = 0.97  # Mix of solar (98%) and grid (95%) charging
 BATTERY_EFFICIENCY_DISCHARGE = 0.95  # DC-AC conversion losses
 BATTERY_STANDBY_LOSS_KW = 0.0  # AC-side inverter load while pack is above reserve
@@ -123,7 +124,7 @@ class BatterySettings:
     max_soc: float = BATTERY_MAX_SOC  # percentage
     max_charge_power_kw: float = BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW
     max_discharge_power_kw: float = BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW
-    charging_power_rate: float = BATTERY_DEFAULT_CHARGING_POWER_RATE
+    max_grid_charge_power_kw: float = BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW
     cycle_cost_per_kwh: float = BATTERY_CHARGE_CYCLE_COST
     min_action_profit_threshold: float = (
         BATTERY_MIN_ACTION_PROFIT_THRESHOLD  # NEW FIELD
@@ -164,6 +165,9 @@ class BatterySettings:
             )
             self.max_discharge_power_kw = battery_config.get(
                 "max_discharge_power_kw", BATTERY_MAX_CHARGE_DISCHARGE_POWER_KW
+            )
+            self.max_grid_charge_power_kw = battery_config.get(
+                "max_grid_charge_power_kw", self.max_charge_power_kw
             )
             self.cycle_cost_per_kwh = battery_config.get(
                 "cycle_cost_per_kwh", BATTERY_CHARGE_CYCLE_COST
@@ -217,6 +221,11 @@ class PlannedLoadEvent:
         return window_solar >= self.solar_min_kwh
 
 
+def validate_safety_margin(value: float) -> None:
+    if not 0 < value <= 1:
+        raise InvalidSafetyMarginError(value)
+
+
 @dataclass
 class HomeSettings:
     """Home electrical settings."""
@@ -235,6 +244,7 @@ class HomeSettings:
     planned_load_events: list[PlannedLoadEvent] = field(default_factory=list)
 
     def __post_init__(self):
+        validate_safety_margin(self.safety_margin)
         assert self.phase_count in (
             1,
             3,

@@ -103,10 +103,10 @@ export interface BatterySettings {
   // Power limits (kW) 
   maxChargePowerKw: number;     // kW max charge power
   maxDischargePowerKw: number;  // kW max discharge power
+  maxGridChargePowerKw: number; // kW max AC draw for grid charging (ShinePhone cap)
   
   // Economic settings
   cycleCostPerKwh: number;      // wear cost per kWh
-  chargingPowerRate: number;    // % of max power to use
   dischargingPowerRate: number; // % of max power to use for discharge
   
   // Efficiency settings (%)

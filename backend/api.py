@@ -30,8 +30,10 @@ from settings_store import VALID_PLATFORMS
 
 from core.bess import time_utils
 from core.bess.debug_data_exporter import omit_redacted_secret_updates, redact_secrets
+from core.bess.exceptions import InvalidSafetyMarginError
 from core.bess.health_check import run_system_health_checks
 from core.bess.settings import BatterySettings as _BatterySettings
+from core.bess.settings import validate_safety_margin
 from core.bess.time_utils import get_period_count
 
 router = APIRouter()
@@ -249,6 +251,12 @@ async def patch_settings(updates: dict):
             # nordpool_official.config_entry_id) do not erase sibling keys.
             section = bess_controller.settings_store.get_section(store_key)
             section = _deep_merge(section, snake_data)
+
+            if store_key == "home" and "safety_margin" in section:
+                try:
+                    validate_safety_margin(section["safety_margin"])
+                except InvalidSafetyMarginError as e:
+                    raise HTTPException(status_code=422, detail=str(e)) from e
 
             # Strip empty-string sensor values so they don't persist as
             # zombie entries.  An empty string means "remove this sensor".
@@ -1420,6 +1428,7 @@ async def get_inverter_status():
         battery_soc = controller.get_battery_soc()
         battery_soe = (battery_soc / 100.0) * battery_settings.total_capacity
         grid_charge_enabled = controller.grid_charge_enabled()
+        charge_power_rate = controller.get_charging_power_rate()
         discharge_power_rate = controller.get_discharging_power_rate()
         battery_charge_power = controller.get_battery_charge_power()
         battery_discharge_power = controller.get_battery_discharge_power()
@@ -1435,6 +1444,7 @@ async def get_inverter_status():
             "grid_charge_enabled": grid_charge_enabled,
             "charge_stop_soc": battery_settings.max_soc,
             "discharge_stop_soc": battery_settings.min_soc,
+            "charge_power_rate": charge_power_rate,
             "discharge_power_rate": discharge_power_rate,
             "inverter_platform": inverter_platform,
             "timestamp": datetime.now().isoformat(),
@@ -3039,6 +3049,10 @@ async def setup_complete(payload: APISetupCompletePayload):
             if payload.voltage is not None:
                 home["voltage"] = payload.voltage
             if payload.safetyMarginFactor is not None:
+                try:
+                    validate_safety_margin(payload.safetyMarginFactor)
+                except InvalidSafetyMarginError as e:
+                    raise HTTPException(status_code=422, detail=str(e)) from e
                 home["safety_margin"] = payload.safetyMarginFactor
             if payload.phaseCount is not None:
                 home["phase_count"] = payload.phaseCount

@@ -272,7 +272,6 @@ class TestTerminalValueProfitabilityGate:
             max_soc=100,
             max_charge_power_kw=15.0,
             max_discharge_power_kw=15.0,
-            charging_power_rate=40.0,
             cycle_cost_per_kwh=0.35,
             min_action_profit_threshold=0.0,
             efficiency_charge=0.97,

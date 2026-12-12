@@ -442,11 +442,11 @@ class TestSchemaMigration:
         store = self._store_with_data(
             tmp_path,
             monkeypatch,
-            {"home": {"safety_margin_factor": 1.2, "currency": "SEK"}},
+            {"home": {"safety_margin_factor": 0.8, "currency": "SEK"}},
         )
         home = store.get_section("home")
         assert "safety_margin" in home
-        assert home["safety_margin"] == 1.2
+        assert home["safety_margin"] == 0.8
         assert "safety_margin_factor" not in home
 
     def test_battery_max_charge_discharge_power_split(self, tmp_path, monkeypatch):
@@ -486,13 +486,59 @@ class TestSchemaMigration:
         for field in (
             "cycle_cost_per_kwh",
             "min_action_profit_threshold",
-            "charging_power_rate",
             "efficiency_charge",
             "efficiency_discharge",
         ):
             assert (
                 field in battery
             ), f"Expected default for '{field}' to be added by migration"
+
+    def test_retired_charging_power_rate_is_dropped(self, tmp_path, monkeypatch):
+        store = self._store_with_data(
+            tmp_path,
+            monkeypatch,
+            {"battery": {"total_capacity": 30.0, "charging_power_rate": 40}},
+        )
+
+        assert "charging_power_rate" not in store.get_section("battery")
+
+    def test_grid_charge_cap_defaults_to_max_charge_power(self, tmp_path, monkeypatch):
+        store = self._store_with_data(
+            tmp_path,
+            monkeypatch,
+            {"battery": {"total_capacity": 30.0, "max_charge_power_kw": 9.5}},
+        )
+
+        assert store.get_section("battery")["max_grid_charge_power_kw"] == 9.5
+
+    def test_existing_grid_charge_cap_is_kept(self, tmp_path, monkeypatch):
+        store = self._store_with_data(
+            tmp_path,
+            monkeypatch,
+            {
+                "battery": {
+                    "total_capacity": 30.0,
+                    "max_charge_power_kw": 9.5,
+                    "max_grid_charge_power_kw": 5.8,
+                }
+            },
+        )
+
+        assert store.get_section("battery")["max_grid_charge_power_kw"] == 5.8
+
+    def test_safety_margin_above_one_is_clamped_to_one(self, tmp_path, monkeypatch):
+        store = self._store_with_data(
+            tmp_path, monkeypatch, {"home": {"safety_margin": 10}}
+        )
+
+        assert store.get_section("home")["safety_margin"] == 1.0
+
+    def test_valid_safety_margin_is_kept(self, tmp_path, monkeypatch):
+        store = self._store_with_data(
+            tmp_path, monkeypatch, {"home": {"safety_margin": 0.9}}
+        )
+
+        assert store.get_section("home")["safety_margin"] == 0.9
 
     def test_migration_persists_to_disk(self, tmp_path, monkeypatch):
         """Migrated field names must be written back to disk immediately."""

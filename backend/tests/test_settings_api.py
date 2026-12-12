@@ -43,7 +43,7 @@ _DEFAULT_STORE: dict = {
         "max_charge_power_kw": 15.0,
         "max_discharge_power_kw": 15.0,
         "min_action_profit_threshold": 0.0,
-        "charging_power_rate": 100,
+        "max_grid_charge_power_kw": 15.0,
         "efficiency_charge": 0.97,
         "efficiency_discharge": 0.97,
     },
@@ -396,6 +396,22 @@ class TestPatchSettingsLiveUpdates:
 # ===========================================================================
 # PATCH /api/settings — sensor validation
 # ===========================================================================
+
+
+class TestPatchSettingsSafetyMargin:
+    def test_safety_margin_above_one_returns_422_and_is_not_stored(
+        self, mock_controller
+    ):
+        resp = _client.patch("/api/settings", json={"home": {"safetyMargin": 10}})
+
+        assert resp.status_code == 422
+        assert mock_controller.settings_store.data["home"]["safety_margin"] == 1.0
+
+    def test_safety_margin_of_point_nine_is_stored(self, mock_controller):
+        resp = _client.patch("/api/settings", json={"home": {"safetyMargin": 0.9}})
+
+        assert resp.status_code == 200
+        assert mock_controller.settings_store.data["home"]["safety_margin"] == 0.9
 
 
 class TestPatchSettingsSensorValidation:
