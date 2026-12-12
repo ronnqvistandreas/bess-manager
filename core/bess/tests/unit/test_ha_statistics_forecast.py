@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -62,6 +62,7 @@ def _create_manager_with_stats(
     manager.battery_settings = battery_settings
     manager._runtime_failure_tracker = RuntimeFailureTracker()
     manager._tomorrow_consumption_cache = None
+    manager._consumption_predictions_date = None
 
     return manager
 
@@ -550,6 +551,66 @@ class TestTomorrowConsumptionForecast:
         today_forecast = [0.2] * 96
         result = self._tomorrow(manager, datetime(2026, 5, 15).date(), today_forecast)
         assert result == today_forecast
+
+
+def test_saturday_plan_uses_weekend_profile_after_friday_night_refresh():
+    """The 23:55 refresh prepares the next day, so Saturday's plan is not Friday's."""
+    stats = _make_dated_stats(
+        datetime(2026, 4, 14, tzinfo=TIMEZONE),
+        28,
+        lambda d, h: 3.0 if d.weekday() >= 5 else 1.0,
+    )
+    controller = MockHomeAssistantController()
+    controller.get_solar_forecast = lambda: [0.0] * 96
+    manager = _create_manager_with_stats(
+        controller, {"sensor.load_energy_total": stats}
+    )
+    manager._consumption_predictions = None
+    manager._solar_predictions = None
+    manager.historical_store = MagicMock()
+    manager.historical_store.get_today_periods.return_value = []
+
+    with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+        mock_tu.TIMEZONE = TIMEZONE
+        mock_tu.today.return_value = datetime(2026, 5, 15).date()  # Friday 23:55
+        manager._handle_special_cases(95, prepare_next_day=True)
+
+        mock_tu.today.return_value = datetime(2026, 5, 16).date()  # Saturday 00:00
+        _, data = manager._gather_optimization_data(
+            0, current_soc=50.0, prepare_next_day=False, period_count=96
+        )
+
+    assert abs(sum(data["full_consumption"]) - 72.0) < 0.01
+
+
+def test_saturday_plan_refreshes_forecast_cached_on_friday():
+    """A forecast cached on Friday (restart or missed 23:55 job) is not reused on Saturday."""
+    stats = _make_dated_stats(
+        datetime(2026, 4, 14, tzinfo=TIMEZONE),
+        28,
+        lambda d, h: 3.0 if d.weekday() >= 5 else 1.0,
+    )
+    controller = MockHomeAssistantController()
+    controller.get_solar_forecast = lambda: [0.0] * 96
+    manager = _create_manager_with_stats(
+        controller, {"sensor.load_energy_total": stats}
+    )
+    manager._consumption_predictions = None
+    manager._solar_predictions = None
+    manager.historical_store = MagicMock()
+    manager.historical_store.get_today_periods.return_value = []
+
+    with patch("core.bess.battery_system_manager.time_utils") as mock_tu:
+        mock_tu.TIMEZONE = TIMEZONE
+        mock_tu.today.return_value = datetime(2026, 5, 15).date()  # Friday startup
+        manager._fetch_predictions()
+
+        mock_tu.today.return_value = datetime(2026, 5, 16).date()  # Saturday
+        _, data = manager._gather_optimization_data(
+            0, current_soc=50.0, prepare_next_day=False, period_count=96
+        )
+
+    assert abs(sum(data["full_consumption"]) - 72.0) < 0.01
 
 
 def test_charging_hours_without_solar_statistics_count_as_solar_charged():

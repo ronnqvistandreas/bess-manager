@@ -261,10 +261,10 @@ def _state_transition(
         actual_passive = min(passive_charge, available_capacity)
         next_soe = soe + actual_passive
 
-    # Ensure SOE stays within physical bounds
-    next_soe = min(
-        battery_settings.max_soe_kwh, max(battery_settings.min_soe_kwh, next_soe)
-    )
+    # Ensure SOE stays within physical bounds. A pack already below minSoe is
+    # not lifted to the floor: that lift would be booked as a grid charge.
+    floor_soe = min(battery_settings.min_soe_kwh, soe)
+    next_soe = min(battery_settings.max_soe_kwh, max(floor_soe, next_soe))
 
     # Discharge already serves AC load (including standby) and grid charging
     # draws standby from the grid, so neither debits the pack again. IDLE

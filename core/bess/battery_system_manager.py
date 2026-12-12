@@ -166,6 +166,8 @@ class BatterySystemManager:
 
         # Prediction caches (populated by _fetch_predictions)
         self._consumption_predictions: list[float] | None = None
+        # Day the cached consumption forecast was built for (day-type profile)
+        self._consumption_predictions_date: date | None = None
         # (date, forecast) so tomorrow's profile is fetched once per day
         self._tomorrow_consumption_cache: tuple[date, list[float]] | None = None
         self._day_strategy_cache: tuple[StoredSchedule, DayStrategy] | None = None
@@ -845,19 +847,24 @@ class BatterySystemManager:
         except Exception as e:
             logger.error(f"Failed to initialize historical data: {e}")
 
-    def _fetch_predictions(self) -> None:
-        """Fetch consumption and solar predictions and store them."""
+    def _fetch_predictions(self, target_date: date | None = None) -> None:
+        """Fetch consumption and solar predictions and store them.
+
+        ``target_date`` (default today) selects the day the consumption
+        forecast is for; it matters for day-type aware strategies.
+        """
         try:
             if self._controller is None:
                 logger.warning("Cannot fetch predictions: controller is not available")
                 return
 
-            consumption_predictions = self._get_consumption_forecast()
+            consumption_predictions = self._get_consumption_forecast(target_date)
             solar_predictions = self._controller.get_solar_forecast()
 
             # Store the predictions (this was missing!)
             if consumption_predictions:
                 self._consumption_predictions = consumption_predictions
+                self._consumption_predictions_date = target_date or time_utils.today()
                 logger.debug(
                     "Fetched consumption predictions: %s",
                     [round(value, 1) for value in consumption_predictions],
@@ -883,7 +890,7 @@ class BatterySystemManager:
         strategy = self.home_settings.consumption_strategy
         if strategy != "ha_statistics" and self._consumption_predictions:
             try:
-                ha_stats_forecast = self._get_ha_statistics_forecast()
+                ha_stats_forecast = self._get_ha_statistics_forecast(target_date)
                 primary_total = sum(self._consumption_predictions)
                 ha_stats_total = sum(ha_stats_forecast)
                 logger.info(
@@ -1043,11 +1050,12 @@ class BatterySystemManager:
         standby_kwh = self.battery_settings.standby_loss_kw / 4.0
         return [max(0.0, v - standby_kwh) for v in forecast]
 
-    def _get_consumption_forecast(self) -> list[float]:
+    def _get_consumption_forecast(self, target_date: date | None = None) -> list[float]:
         """Get consumption forecast based on the configured strategy.
 
         Dispatches to the appropriate data source based on
-        home_settings.consumption_strategy.
+        home_settings.consumption_strategy. ``target_date`` (default today)
+        selects the day-type profile for the ha_statistics strategy.
 
         Returns:
             List of 96 float values (kWh per 15-minute period).
@@ -1073,7 +1081,7 @@ class BatterySystemManager:
             # TODO: derive load from solar+import-export so this works on all
             # platforms (see TODO.md "ha_statistics on all platforms").
             try:
-                result = self._get_ha_statistics_forecast()
+                result = self._get_ha_statistics_forecast(target_date)
                 self._runtime_failure_tracker.dismiss_by_category(
                     "HA_STATISTICS_FALLBACK"
                 )
@@ -1525,7 +1533,7 @@ class BatterySystemManager:
 
         if prepare_next_day:
             logger.info("Preparing for next day - refreshing predictions")
-            self._fetch_predictions()
+            self._fetch_predictions(time_utils.today() + timedelta(days=1))
 
     def _get_price_data(
         self, prepare_next_day: bool
@@ -1770,6 +1778,23 @@ class BatterySystemManager:
             logger.error(f"Failed to get battery SOC: {e}")
             return None
 
+    def _consumption_predictions_for(self, target_date: date) -> list[float]:
+        """Consumption forecast for ``target_date``, cached for that day.
+
+        The cache avoids re-fetching expensive sources (e.g. InfluxDB 7-day
+        avg) every cycle; keying it by date keeps a day-type profile built
+        for one day (startup, the 23:55 refresh) from serving another.
+        """
+        if (
+            self._consumption_predictions
+            and self._consumption_predictions_date == target_date
+        ):
+            return self._consumption_predictions
+        predictions = self._get_consumption_forecast(target_date)
+        self._consumption_predictions = predictions
+        self._consumption_predictions_date = target_date
+        return predictions
+
     def _gather_optimization_data(
         self, period: int, current_soc: float, prepare_next_day: bool, period_count: int
     ) -> tuple[int, dict[str, list[float]]] | None:
@@ -1797,12 +1822,8 @@ class BatterySystemManager:
 
         if prepare_next_day:
             # For next day, use predictions only
-            # Use cached predictions when available to avoid re-fetching
-            # expensive data sources (e.g. InfluxDB 7-day avg) every cycle
-            consumption_predictions = (
-                self._consumption_predictions
-                if self._consumption_predictions
-                else self._get_consumption_forecast()
+            consumption_predictions = self._consumption_predictions_for(
+                time_utils.today() + timedelta(days=1)
             )
             solar_predictions = self.controller.get_solar_forecast()
 
@@ -1821,12 +1842,8 @@ class BatterySystemManager:
             completed_periods = [
                 i for i, p in enumerate(today_periods) if p is not None
             ]
-            # Use cached predictions when available to avoid re-fetching
-            # expensive data sources (e.g. InfluxDB 7-day avg) every cycle
-            predictions_consumption = (
-                self._consumption_predictions
-                if self._consumption_predictions
-                else self._get_consumption_forecast()
+            predictions_consumption = self._consumption_predictions_for(
+                time_utils.today()
             )
             predictions_solar = self.controller.get_solar_forecast()
 

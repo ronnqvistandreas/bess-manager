@@ -391,3 +391,22 @@ def test_standby_idle_maps_to_zero_discharge_rate():
             f"period {idx}: {period.decision.strategic_intent} "
             f"got discharge_rate={discharge_rate}"
         )
+
+
+def test_idle_below_floor_plans_no_phantom_grid_charge():
+    """Starting below minSoe (stuck pack), idle must not book a lift to the floor as a grid charge."""
+    settings = _battery_settings(min_soc=10, cycle_cost_per_kwh=0.35)
+
+    result = optimize_battery_schedule(
+        buy_price=[1.97] * 96,
+        sell_price=[0.98] * 96,
+        home_consumption=[0.1] * 96,
+        solar_production=[0.0] * 96,
+        initial_soe=1.8,
+        battery_settings=settings,
+    )
+
+    period = result.period_data[0]
+    assert period.energy.battery_charged == pytest.approx(0.0)
+    assert period.energy.battery_soe_end == pytest.approx(1.8)
+    assert period.economic.hourly_savings >= 0.0
