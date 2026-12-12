@@ -124,3 +124,7 @@ _Avoid_: Battery savings (ambiguous with per-period hourly_savings), hourly savi
 A finalized rollup for one calendar day (in the user's configured timezone) capturing total savings, solar savings, battery contribution, and the three scenario costs. Built only from actual sensor-recorded periods, not predictions. Also stores the morning's predicted total savings (from the first optimization of that day) for long-term forecast accuracy tracking. May be marked partial when fewer than all periods were recorded.
 _Avoid_: Savings snapshot (reserved for intraday prediction-vs-actual tracking)
 
+
+**Unresponsive battery**:
+A battery that is commanded to charge or discharge, whose measured conditions in a completed period force it to move (grid charging below the charge ceiling, solar surplus or load deficit of at least 0.3 kWh, export intents), yet whose measured charge and discharge stay below 0.05 kWh. Raised after 4 such periods without movement (the settings are re-sent once at the 3rd) and cleared by the first period that moves in the expected direction. Periods that are not forced to move — charge limit reached, night IDLE, dormant hold at the reserve, frozen cloud data — are neutral: they neither count nor reset. Cold blocking of charging cannot be told apart and also raises it.
+_Avoid_: Stuck in standby, battery offline (describes a battery state), dormant hold (a legitimate stationary state), standby loss (a different quantity)

@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
 from . import time_utils
+from .battery_responsiveness_monitor import BatteryResponsivenessMonitor
 from .daily_savings_store import DailySavingsStore, build_daily_savings_record
 from .daily_view_builder import DailyView, DailyViewBuilder
 from .day_strategy import DayStrategy, build_day_strategy
@@ -23,6 +24,7 @@ from .dp_battery_algorithm import (
 )
 from .dp_schedule import DPSchedule
 from .exceptions import (
+    BatteryUnresponsiveError,
     HAStatisticsUnavailableError,
     SystemConfigurationError,
 )
@@ -183,6 +185,9 @@ class BatterySystemManager:
         self._scheduler = None
 
         self._runtime_failure_tracker = RuntimeFailureTracker()
+        self._battery_responsiveness_monitor = BatteryResponsivenessMonitor(
+            self.battery_settings
+        )
 
         # Inject failure tracker into controller if available
         if self._controller:
@@ -441,6 +446,9 @@ class BatterySystemManager:
                 self._fetch_and_initialize_historical_data(
                     status_callback=status_callback
                 )
+                self._rebuild_battery_responsiveness(
+                    self.historical_store.get_today_periods()
+                )
 
                 # Fetch predictions
                 _status("Almost there — fetching predictions...")
@@ -465,6 +473,7 @@ class BatterySystemManager:
         self.sensor_collector.re_resolve_sensors()
         self.historical_store.clear()
         self._fetch_and_initialize_historical_data()
+        self._rebuild_battery_responsiveness(self.historical_store.get_today_periods())
 
     def update_battery_schedule(
         self, current_period: int, prepare_next_day: bool = False
@@ -1672,6 +1681,7 @@ class BatterySystemManager:
             logger.info(
                 f"Recorded energy data for period {prev_period} ({format_period(prev_period)})"
             )
+            self._check_battery_responsiveness(period_data, period)
 
             # Verify storage
             stored_data = self.historical_store.get_period(prev_period)
@@ -2576,6 +2586,65 @@ class BatterySystemManager:
                 "hardware will be retried next cycle",
                 e,
             )
+
+    _BATTERY_UNRESPONSIVE_CATEGORY = "battery_unresponsive"
+    _BATTERY_UNRESPONSIVE_NOTIFICATION_ID = "bess_manager_battery_unresponsive"
+
+    def _check_battery_responsiveness(
+        self, period_data: PeriodData, current_period: int
+    ) -> None:
+        """Feed a completed period to the responsiveness monitor and act on its verdict."""
+        event = self._battery_responsiveness_monitor.record_period(period_data)
+        if event == "resend":
+            logger.warning(
+                "Battery did not move for %d commanded periods — re-sending inverter settings",
+                self._battery_responsiveness_monitor.missed_periods,
+            )
+            self._apply_period_schedule(current_period)
+        elif event == "alert":
+            self._raise_battery_unresponsive_alert()
+        elif event == "recovered":
+            self._dismiss_battery_unresponsive_alert()
+
+    def _rebuild_battery_responsiveness(self, periods: list[PeriodData | None]) -> None:
+        """Restore the monitor from today's recorded periods after a restart."""
+        self._battery_responsiveness_monitor.rebuild(periods)
+        if self._battery_responsiveness_monitor.is_unresponsive:
+            self._raise_battery_unresponsive_alert()
+
+    def _raise_battery_unresponsive_alert(self) -> None:
+        error = BatteryUnresponsiveError(
+            self._battery_responsiveness_monitor.missed_periods
+        )
+        logger.warning("Unresponsive battery: %s", error)
+        self._runtime_failure_tracker.record_failure_once(
+            category=self._BATTERY_UNRESPONSIVE_CATEGORY,
+            operation=(
+                "Battery is not responding to commands — "
+                "predicted savings assume a working battery"
+            ),
+            error=error,
+        )
+        try:
+            self.controller.create_persistent_notification(
+                notification_id=self._BATTERY_UNRESPONSIVE_NOTIFICATION_ID,
+                title="BESS Manager: battery not responding",
+                message=(f"{error} Predicted savings assume a working battery."),
+            )
+        except Exception as e:
+            logger.error("Could not create Home Assistant notification: %s", e)
+
+    def _dismiss_battery_unresponsive_alert(self) -> None:
+        logger.info("Battery is responding again — clearing unresponsive alert")
+        self._runtime_failure_tracker.dismiss_by_category(
+            self._BATTERY_UNRESPONSIVE_CATEGORY
+        )
+        try:
+            self.controller.dismiss_persistent_notification(
+                notification_id=self._BATTERY_UNRESPONSIVE_NOTIFICATION_ID
+            )
+        except Exception as e:
+            logger.error("Could not dismiss Home Assistant notification: %s", e)
 
     def _apply_period_schedule(self, period: int) -> None:
         """Apply period settings with proper charge/discharge power rates.

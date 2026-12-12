@@ -2,6 +2,7 @@ import logging
 import math
 from datetime import datetime
 
+from .battery_responsiveness_monitor import BatteryResponsivenessMonitor
 from .influxdb_helper import (
     get_influxdb_config,
     is_influxdb_configured,
@@ -370,7 +371,12 @@ def run_system_health_checks(system_manager):
         )
         all_component_checks.append(override_check)
 
-    # 7. Historic data access
+    # 7. Battery responsiveness — live verdict from the period loop, not a sensor read
+    all_component_checks.append(
+        check_battery_responsiveness(system_manager._battery_responsiveness_monitor)
+    )
+
+    # 8. Historic data access
     history_checks = check_historical_data_access()
     all_component_checks.extend(history_checks)
 
@@ -383,6 +389,36 @@ def run_system_health_checks(system_manager):
         "system_mode": "demo" if system_manager._controller.test_mode else "normal",
         "checks": all_component_checks,
         "failure_stats": failure_stats,
+    }
+
+
+def check_battery_responsiveness(monitor: BatteryResponsivenessMonitor) -> dict:
+    """Report whether the battery has been doing what it is commanded to do."""
+    unresponsive = monitor.is_unresponsive
+    error = (
+        f"Battery is not responding: power stayed near 0 W for "
+        f"{monitor.missed_periods} commanded periods"
+        if unresponsive
+        else None
+    )
+    return {
+        "name": "Battery Responsiveness",
+        "description": "Checks that the battery charges and discharges when commanded",
+        "required": False,
+        "status": "WARNING" if unresponsive else "OK",
+        "checks": [
+            {
+                "name": "Commanded battery activity",
+                "key": None,
+                "method_name": None,
+                "entity_id": None,
+                "status": "WARNING" if unresponsive else "OK",
+                "rawValue": unresponsive,
+                "displayValue": "Not responding" if unresponsive else "Responding",
+                "error": error,
+            }
+        ],
+        "last_run": datetime.now().isoformat(),
     }
 
 

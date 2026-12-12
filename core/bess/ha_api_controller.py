@@ -1185,6 +1185,28 @@ class HomeAssistantAPIController:
             value=charge_stop_soc,
         )
 
+    def create_persistent_notification(
+        self, notification_id: str, title: str, message: str
+    ) -> None:
+        """Show (or refresh) a Home Assistant persistent notification."""
+        self._service_call_with_retry(
+            "persistent_notification",
+            "create",
+            operation="Create persistent notification",
+            notification_id=notification_id,
+            title=title,
+            message=message,
+        )
+
+    def dismiss_persistent_notification(self, notification_id: str) -> None:
+        """Remove a Home Assistant persistent notification."""
+        self._service_call_with_retry(
+            "persistent_notification",
+            "dismiss",
+            operation="Dismiss persistent notification",
+            notification_id=notification_id,
+        )
+
     def get_discharge_stop_soc(self):
         """Get the discharge stop state of charge (SOC)."""
         return self._get_sensor_value("battery_discharge_stop_soc")

@@ -42,3 +42,18 @@ class HAStatisticsUnavailableError(BESSException):
 
     def __init__(self, message: str | None = None):
         super().__init__(message or "HA Statistics data is not available")
+
+
+class BatteryUnresponsiveError(BESSException):
+    """Describes a battery that stays idle although it is commanded to charge or discharge.
+
+    Passed to the runtime failure tracker and logs as the alert detail; not raised.
+    """
+
+    def __init__(self, missed_periods: int):
+        super().__init__(
+            f"Battery power stayed near 0 W for {missed_periods} consecutive periods "
+            "while charging or discharging was commanded. A battery restart may be "
+            "needed; cold weather can also block charging."
+        )
+        self.missed_periods = missed_periods
