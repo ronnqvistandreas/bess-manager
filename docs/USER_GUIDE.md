@@ -208,6 +208,20 @@ The logs show:
 - Verify InfluxDB integration is working
 - Small imbalances (<5%) are normal due to efficiency losses
 
+### "My grid usage doesn't match my electricity bill"
+
+**Symptoms**: Numbers in your inverter app (e.g. ShinePhone) differ from what your utility or Tibber/Fortum reports
+**Causes**:
+
+- Compare **grid import**, not "consumption". Home consumption also includes solar and battery energy
+- Inverter apps build monthly totals from daily records and skip days the manufacturer's cloud has no record for, so monthly totals can come out far too low
+- Live readings (app, Tibber Pulse) are sampled at different intervals and will not match each other at a given moment
+
+**Solutions**:
+
+- Compare against the inverter's lifetime import/export counters (the sensors BESS Manager uses), measured over the same period
+- Do not compare monthly totals from the inverter app
+
 ### "Battery not following schedule"
 
 **Symptoms**: Battery behavior doesn't match predicted schedule

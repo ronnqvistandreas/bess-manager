@@ -10,6 +10,7 @@ import re
 import ssl
 import time
 import urllib.parse
+from datetime import datetime, timezone
 from typing import ClassVar
 
 import requests
@@ -1719,6 +1720,31 @@ class HomeAssistantAPIController:
     def get_l3_current(self):
         """Get the current load for L3."""
         return self._get_sensor_value("current_l3")
+
+    def get_phase_current_age_s(self, phase_count: int) -> float | None:
+        """Seconds since any phase current sensor last reported to Home Assistant.
+
+        Returns None when Home Assistant gives no report time for any of them.
+        """
+        sensor_keys = (
+            ["current_l1"]
+            if phase_count == 1
+            else ["current_l1", "current_l2", "current_l3"]
+        )
+        now = datetime.now(timezone.utc)
+        ages_s = []
+        for sensor_key in sensor_keys:
+            entity_id, _ = self._resolve_entity_id(sensor_key)
+            response = self._api_request(
+                "get",
+                f"/api/states/{entity_id}",
+                operation=f"Read report time of '{sensor_key}'",
+                category=f"sensor_read:{sensor_key}",
+            )
+            if response and "last_reported" in response:
+                reported = datetime.fromisoformat(response["last_reported"])
+                ages_s.append((now - reported).total_seconds())
+        return min(ages_s) if ages_s else None
 
     def _parse_solar_forecast(self, sensor_key: str) -> list[float]:
         """Fetch and parse Solcast detailedHourly data into 96 quarterly values.

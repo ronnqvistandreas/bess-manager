@@ -28,6 +28,10 @@ from .settings import BatterySettings, HomeSettings
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+# The Tibber integration only reports a phase when its value changes, so
+# freshness is judged on the most recently reported phase, not on each phase.
+PHASE_CURRENT_MAX_AGE_S = 10 * 60
+
 
 class HomePowerMonitor:
     """Monitors home power consumption and manages battery charging."""
@@ -119,28 +123,64 @@ class HomePowerMonitor:
             all_methods=all_methods,
         )
 
+        # Sensors that failed their own check are already reported individually
+        problem = (
+            self._phase_current_problem(self._read_phase_currents())
+            if all(c["status"] in ("OK", "WARNING") for c in health_check["checks"])
+            else None
+        )
+        if problem is not None:
+            health_check["status"] = "ERROR"
+            health_check["checks"].append(
+                {
+                    "name": "Phase Current Freshness",
+                    "key": "phase_current_freshness",
+                    "method_name": None,
+                    "entity_id": None,
+                    "status": "ERROR",
+                    "rawValue": None,
+                    "displayValue": "N/A",
+                    "error": f"{problem} — fuse protection is inactive",
+                }
+            )
+
         return [health_check]
 
-    def get_current_phase_loads_w(self) -> tuple[float, ...]:
+    def _read_phase_currents(self) -> tuple[float | None, ...]:
+        if self.home_settings.phase_count == 1:
+            return (self.controller.get_l1_current(),)
+        return (
+            self.controller.get_l1_current(),
+            self.controller.get_l2_current(),
+            self.controller.get_l3_current(),
+        )
+
+    def _phase_current_problem(self, currents: tuple[float | None, ...]) -> str | None:
+        """Describe why phase currents cannot be trusted, or None if they can."""
+        if any(c is None for c in currents):
+            return "Phase current sensor unavailable"
+
+        age_s = self.controller.get_phase_current_age_s(self.home_settings.phase_count)
+        if age_s is None:
+            return "Phase current sensors have no report time"
+        if age_s > PHASE_CURRENT_MAX_AGE_S:
+            return f"Phase currents not updated for {age_s / 60:.0f} minutes"
+        return None
+
+    def get_current_phase_loads_w(self) -> tuple[float, ...] | None:
         """Get current load on each phase in watts.
 
-        Returns a tuple with one element per phase (1 for single-phase, 3 for three-phase).
+        Returns a tuple with one element per phase (1 for single-phase, 3 for
+        three-phase), or None when the phase currents are unavailable or stale.
         """
+        currents = self._read_phase_currents()
+        problem = self._phase_current_problem(currents)
+        if problem is not None:
+            logger.warning("%s — power monitoring inactive", problem)
+            return None
+
         voltage = self.home_settings.voltage
-
-        if self.home_settings.phase_count == 1:
-            l1_current = self.controller.get_l1_current()
-            return (l1_current * voltage,)
-
-        l1_current = self.controller.get_l1_current()
-        l2_current = self.controller.get_l2_current()
-        l3_current = self.controller.get_l3_current()
-
-        return (
-            l1_current * voltage,
-            l2_current * voltage,
-            l3_current * voltage,
-        )
+        return tuple(c * voltage for c in currents if c is not None)
 
     def calculate_available_charging_power(self) -> float:
         """Calculate safe battery charging power based on most loaded phase and target power."""
@@ -148,6 +188,8 @@ class HomePowerMonitor:
 
         # Get current loads in watts (variable-length tuple matching phase count)
         phase_loads = self.get_current_phase_loads_w()
+        if phase_loads is None:
+            return self.target_charging_power_pct
 
         # Find most loaded phase in watts
         max_load_w = max(phase_loads)

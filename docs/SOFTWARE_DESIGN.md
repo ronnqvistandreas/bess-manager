@@ -203,6 +203,10 @@ sell_price = spot_price * export_rate - tax_reduction
 - Calculate available charging power based on current consumption
 - Dynamically adjust battery charging power to stay within fuse limits
 - Provide safety margins for electrical system protection
+- Treat phase currents as unusable when a sensor is unavailable or none of them
+  has reported to Home Assistant for 10 minutes: charging then proceeds at the
+  target rate as if monitoring were off, a warning is logged and the health
+  check reports an error
 
 ## Data Flow Architecture
 

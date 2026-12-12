@@ -20,6 +20,10 @@ class MockController:
         self.l3_current = l3_current
         self.grid_charge = False
         self.charging_power_rate = 0
+        self.phase_current_age_s: float | None = 0.0
+
+    def get_phase_current_age_s(self, phase_count):
+        return self.phase_current_age_s
 
     def get_l1_current(self):
         return self.l1_current
@@ -446,3 +450,94 @@ def test_three_phase_returns_three_element_tuple(standard_settings):
 
     loads = monitor.get_current_phase_loads_w()
     assert len(loads) == 3, f"Expected 3-element tuple, got {len(loads)}"
+
+
+def grid_charging_controller(**kwargs):
+    controller = MockController(**kwargs)
+    controller.grid_charge = True
+    return controller
+
+
+def test_unavailable_phase_current_charges_at_target_rate(standard_settings):
+    home, battery = standard_settings
+    controller = grid_charging_controller(
+        l1_current=None, l2_current=20.0, l3_current=20.0
+    )
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    monitor.adjust_battery_charging()
+
+    assert controller.charging_power_rate == battery.charging_power_rate
+
+
+def test_stale_phase_currents_charge_at_target_rate(standard_settings):
+    home, battery = standard_settings
+    controller = grid_charging_controller(
+        l1_current=24.0, l2_current=24.0, l3_current=24.0
+    )
+    controller.phase_current_age_s = 11 * 60
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    monitor.adjust_battery_charging()
+
+    assert controller.charging_power_rate == battery.charging_power_rate
+
+
+def test_fresh_phase_currents_still_limit_charging(standard_settings):
+    home, battery = standard_settings
+    controller = grid_charging_controller(
+        l1_current=24.0, l2_current=24.0, l3_current=24.0
+    )
+    controller.phase_current_age_s = 9 * 60
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    monitor.adjust_battery_charging()
+
+    assert controller.charging_power_rate < battery.charging_power_rate
+
+
+def test_phase_currents_with_no_report_time_charge_at_target_rate(standard_settings):
+    home, battery = standard_settings
+    controller = grid_charging_controller(
+        l1_current=24.0, l2_current=24.0, l3_current=24.0
+    )
+    controller.phase_current_age_s = None
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    monitor.adjust_battery_charging()
+
+    assert controller.charging_power_rate == battery.charging_power_rate
+
+
+def test_health_is_error_when_phase_currents_are_stale(standard_settings):
+    home, battery = standard_settings
+    home.power_monitoring_enabled = True
+    controller = MockController(l1_current=5.0, l2_current=5.0, l3_current=5.0)
+    controller.phase_current_age_s = 11 * 60
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    health = monitor.check_health()[0]
+
+    assert health["status"] == "ERROR"
+
+
+def test_health_is_ok_when_phase_currents_are_fresh(standard_settings):
+    home, battery = standard_settings
+    home.power_monitoring_enabled = True
+    controller = MockController(l1_current=5.0, l2_current=5.0, l3_current=5.0)
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    health = monitor.check_health()[0]
+
+    assert health["status"] == "OK"
+
+
+def test_health_is_error_when_phase_current_is_unavailable(standard_settings):
+    home, battery = standard_settings
+    home.power_monitoring_enabled = True
+    controller = MockController(l1_current=None, l2_current=5.0, l3_current=5.0)
+    monitor = HomePowerMonitor(controller, home, battery)
+
+    health = monitor.check_health()[0]
+
+    assert health["status"] == "ERROR"
