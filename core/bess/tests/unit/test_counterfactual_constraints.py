@@ -60,3 +60,20 @@ def test_forced_cycle_charges_and_discharges_in_the_given_periods_only():
     assert actions[1] == pytest.approx(0)
     assert actions[2] == pytest.approx(0)
     assert actions[3] < 0
+
+
+def test_charge_cap_limits_what_is_held_at_the_given_period():
+    settings = _settings()
+    params = {
+        "buy_price": [0.5, 0.5, 3.0, 3.0],
+        "sell_price": [0.4, 0.4, 0.6, 0.6],
+        "initial_soe": settings.min_soe_kwh,
+    }
+    unconstrained = _optimize(settings, **params)
+    assert unconstrained.period_data[1].energy.battery_soe_end > 5.0
+
+    capped = _optimize(settings, charge_cap=(1, settings.min_soe_kwh), **params)
+
+    assert capped.period_data[1].energy.battery_soe_end == pytest.approx(
+        settings.min_soe_kwh, abs=0.1
+    )

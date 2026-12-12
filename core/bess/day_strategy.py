@@ -7,7 +7,9 @@ Break-even prices are derived from the cost breakdown, so they are approximate.
 
 import math
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 
+from core.bess import time_utils
 from core.bess.dp_battery_algorithm import (
     SOE_STEP_KWH,
     _create_idle_schedule,
@@ -18,6 +20,13 @@ from core.bess.settings import BatterySettings
 
 PERIOD_HOURS = 0.25
 _EPSILON = 1e-6
+_INTENT_LABELS = {
+    "GRID_CHARGING": "Charge from the grid",
+    "SOLAR_STORAGE": "Store solar",
+    "LOAD_SUPPORT": "Power the home from the battery",
+    "EXPORT_ARBITRAGE": "Sell from the battery",
+    "SOLAR_EXPORT": "Export solar",
+}
 
 
 @dataclass(frozen=True)
@@ -42,6 +51,36 @@ class Alternative:
 
 
 @dataclass(frozen=True)
+class StrategySection:
+    """One slice of the horizon, explained in words."""
+
+    label: str
+    summary: str
+    net: float | None  # saved versus doing nothing; None when not a plan slice
+
+
+@dataclass(frozen=True)
+class ServedWindow:
+    """A stretch of periods that uses energy tracked from an earlier purchase."""
+
+    start: str  # display time, with weekday when not today, e.g. "Sun 06:30"
+    end: str
+    kwh: float
+    avg_price: float  # price avoided or earned per kWh
+
+
+@dataclass(frozen=True)
+class MidnightCarry:
+    """Energy deliberately stored before midnight to be used after it."""
+
+    kwh: float
+    cost: float  # extra spent before midnight versus the no-carry plan
+    value: float  # extra saved after midnight versus the no-carry plan
+    net: float  # value - cost
+    served_windows: list[ServedWindow]
+
+
+@dataclass(frozen=True)
 class DayStrategy:
     kind: str  # "idle", "charge_and_use" or "export"
     verdict: str
@@ -51,13 +90,35 @@ class DayStrategy:
     break_even_charge_price: float | None
     break_even_discharge_price: float | None
     alternative: Alternative | None
+    horizon_start: str
+    horizon_end: str
+    tomorrow_prices_available: bool
+    end_value_per_kwh: (
+        float  # what the plan assumes leftover energy is worth at the horizon end
+    )
+    midnight_charge_kwh: float  # usable energy the plan holds at midnight
+    sections: list[StrategySection]
+    carry: MidnightCarry | None
+    carry_summary: str
+    carried_in: StrategySection | None
 
 
 def build_day_strategy(
-    result: OptimizationResult, battery_settings: BatterySettings, currency: str
+    result: OptimizationResult,
+    battery_settings: BatterySettings,
+    currency: str,
+    first_period_index: int,
+    periods_today: int,
 ) -> DayStrategy:
+    """Explain the plan; first_period_index is the horizon's start counted from
+    today 00:00 and periods_today the length of today (92/96/100 on DST days)."""
     inputs = result.input_data
     live = result.period_data
+    midnight = periods_today - first_period_index
+    if midnight <= 0:
+        raise ValueError("The plan's horizon does not start today")
+    midnight = min(midnight, len(live))
+    tomorrow_available = len(live) > midnight
     idle = _idle_plan(inputs, battery_settings)
     kind = _classify(live)
 
@@ -79,6 +140,18 @@ def build_day_strategy(
     breakdown, charge_be, discharge_be = _explain_against_idle(
         explained, idle, inputs, battery_settings
     )
+    end_value = inputs["terminal_value_per_kwh"]
+    midnight_kwh = _usable(live[midnight - 1].energy.battery_soe_end, battery_settings)
+    carry = (
+        _midnight_carry(
+            live, idle, inputs, battery_settings, midnight, first_period_index
+        )
+        if tomorrow_available
+        else None
+    )
+    summary = _carry_summary(
+        carry, tomorrow_available, midnight_kwh, end_value, currency
+    )
     return DayStrategy(
         kind=kind,
         verdict=_verdict(
@@ -89,6 +162,281 @@ def build_day_strategy(
         break_even_charge_price=charge_be,
         break_even_discharge_price=discharge_be,
         alternative=alternative,
+        horizon_start=_start_of(first_period_index).isoformat(),
+        horizon_end=_end_of(first_period_index + len(live)).isoformat(),
+        tomorrow_prices_available=tomorrow_available,
+        end_value_per_kwh=float(end_value),
+        midnight_charge_kwh=float(midnight_kwh),
+        sections=_with_carry_section(
+            _sections(
+                live, idle, inputs, battery_settings, midnight, first_period_index
+            ),
+            carry,
+            summary,
+            currency,
+        ),
+        carry=carry,
+        carry_summary=summary,
+        carried_in=_carried_in(
+            live, inputs, battery_settings, midnight, first_period_index, currency
+        ),
+    )
+
+
+def _usable(soe: float, battery_settings: BatterySettings) -> float:
+    return max(0.0, soe - battery_settings.min_soe_kwh)
+
+
+def _start_of(index: int) -> datetime:
+    return time_utils.period_index_to_timestamp(index)
+
+
+def _end_of(index: int) -> datetime:
+    """End of the period before `index`; `index` itself may lie past the last period."""
+    return time_utils.period_index_to_timestamp(index - 1) + timedelta(
+        minutes=time_utils.INTERVAL_MINUTES
+    )
+
+
+def _start_label(stamp: datetime) -> str:
+    today = time_utils.period_index_to_timestamp(0).date()
+    return f"{stamp:%H:%M}" if stamp.date() == today else f"{stamp:%a %H:%M}"
+
+
+def _end_label(stamp: datetime) -> str:
+    """Like _start_label, but a midnight end reads as 24:00 of the day that ends."""
+    if stamp.time() != time(0, 0):
+        return _start_label(stamp)
+    day_that_ends = stamp - timedelta(days=1)
+    today = time_utils.period_index_to_timestamp(0).date()
+    prefix = "" if day_that_ends.date() == today else f"{day_that_ends:%a} "
+    return f"{prefix}24:00"
+
+
+def _period_cost(p: PeriodData, buy: float, sell: float) -> float:
+    return (
+        p.energy.grid_imported * buy
+        - p.energy.grid_exported * sell
+        + p.economic.battery_cycle_cost
+    )
+
+
+def _runs(flags: list[bool]) -> list[tuple[int, int]]:
+    """Inclusive (first, last) positions of each consecutive stretch of True."""
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, flag in enumerate(flags):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    if start is not None:
+        runs.append((start, len(flags) - 1))
+    return runs
+
+
+def _windows(
+    kwh: list[float], price: list[float], offset: int, first_period_index: int
+) -> list[ServedWindow]:
+    """Merge consecutive periods with energy into windows; offset is the position of kwh[0]."""
+    windows = []
+    for first, last in _runs([k > _EPSILON for k in kwh]):
+        total = sum(kwh[first : last + 1])
+        value = sum(kwh[i] * price[i] for i in range(first, last + 1))
+        windows.append(
+            ServedWindow(
+                start=_start_label(_start_of(first_period_index + offset + first)),
+                end=_end_label(_end_of(first_period_index + offset + last + 1)),
+                kwh=float(total),
+                avg_price=float(value / total),
+            )
+        )
+    return windows
+
+
+def _describe(windows: list[ServedWindow]) -> str:
+    return ", ".join(f"{w.start}-{w.end} ({w.kwh:.1f} kWh)" for w in windows)
+
+
+def _summarize(periods: list[PeriodData], offset: int, first_period_index: int) -> str:
+    """Say in words what the plan does in a slice: one clause per kind of action."""
+    clauses = []
+    for intent, label in _INTENT_LABELS.items():
+        moved = [
+            _moved_kwh(p) if p.decision.strategic_intent == intent else 0.0
+            for p in periods
+        ]
+        windows = _windows(moved, [0.0] * len(moved), offset, first_period_index)
+        if windows:
+            clauses.append(f"{label} {_describe(windows)}")
+    return "; ".join(clauses) if clauses else "Stay idle."
+
+
+def _moved_kwh(p: PeriodData) -> float:
+    energy = p.energy
+    moved = {
+        "GRID_CHARGING": energy.grid_to_battery,
+        "SOLAR_STORAGE": energy.solar_to_battery,
+        "LOAD_SUPPORT": energy.battery_to_home,
+        "EXPORT_ARBITRAGE": energy.battery_to_grid,
+        "SOLAR_EXPORT": energy.solar_to_grid,
+    }
+    return moved[p.decision.strategic_intent]
+
+
+def _sections(
+    live: list[PeriodData],
+    idle: list[PeriodData],
+    inputs: dict,
+    battery_settings: BatterySettings,
+    midnight: int,
+    first_period_index: int,
+) -> list[StrategySection]:
+    saved = [
+        _period_cost(i, buy, sell) - _period_cost(p, buy, sell)
+        for p, i, buy, sell in zip(
+            live, idle, inputs["buy_price"], inputs["sell_price"], strict=True
+        )
+    ]
+    stored = _usable_end(live, battery_settings) - _usable_end(idle, battery_settings)
+    end_value = stored * inputs["terminal_value_per_kwh"]
+    slices = [("Rest of today", 0, midnight)]
+    if len(live) > midnight:
+        slices.append(("Tomorrow", midnight, len(live)))
+    return [
+        StrategySection(
+            label=label,
+            summary=_summarize(live[start:end], start, first_period_index),
+            net=float(sum(saved[start:end]) + (end_value if end == len(live) else 0.0)),
+        )
+        for label, start, end in slices
+    ]
+
+
+def _with_carry_section(
+    sections: list[StrategySection],
+    carry: MidnightCarry | None,
+    summary: str,
+    currency: str,
+) -> list[StrategySection]:
+    """Insert the carry between today and tomorrow; its net overlaps theirs, it is not additive."""
+    if carry is None:
+        return sections
+    carry_section = StrategySection(
+        label="Carried over midnight",
+        summary=(
+            f"{summary} Today's savings will look ≈{carry.cost:.2f} {currency} "
+            f"lower because of this."
+        ),
+        net=carry.net,
+    )
+    return [sections[0], carry_section, *sections[1:]]
+
+
+def _midnight_carry(
+    live: list[PeriodData],
+    idle: list[PeriodData],
+    inputs: dict,
+    battery_settings: BatterySettings,
+    midnight: int,
+    first_period_index: int,
+) -> MidnightCarry | None:
+    """What buying before midnight for use after it costs and earns.
+
+    The comparison plan is the best one that holds no more at midnight than
+    doing nothing would, so everything it lacks is energy carried on purpose.
+    """
+    idle_mid = idle[midnight - 1].energy.battery_soe_end
+    live_mid = live[midnight - 1].energy.battery_soe_end
+    if live_mid - idle_mid < SOE_STEP_KWH:
+        return None
+    no_carry = _optimize(inputs, battery_settings, charge_cap=(midnight - 1, idle_mid))
+    kwh = live_mid - no_carry[midnight - 1].energy.battery_soe_end
+    if kwh < SOE_STEP_KWH:
+        return None
+
+    buy, sell = inputs["buy_price"], inputs["sell_price"]
+    cost = sum(
+        _period_cost(p, buy[t], sell[t]) - _period_cost(n, buy[t], sell[t])
+        for t, (p, n) in enumerate(zip(live, no_carry, strict=True))
+        if t < midnight
+    )
+    net = _adjusted_cost(no_carry, inputs) - _adjusted_cost(live, inputs)
+
+    extra = []
+    price = []
+    for t in range(midnight, len(live)):
+        p, n = live[t], no_carry[t]
+        used_live = p.energy.battery_soe_start - p.energy.battery_soe_end
+        used_alt = n.energy.battery_soe_start - n.energy.battery_soe_end
+        extra.append(max(0.0, used_live - used_alt))
+        delivered = p.energy.battery_to_home + p.energy.battery_to_grid
+        price.append(
+            (p.energy.battery_to_home * buy[t] + p.energy.battery_to_grid * sell[t])
+            / delivered
+            if delivered > _EPSILON
+            else buy[t]
+        )
+    return MidnightCarry(
+        kwh=float(kwh),
+        cost=float(cost),
+        value=float(net + cost),
+        net=float(net),
+        served_windows=_windows(extra, price, midnight, first_period_index),
+    )
+
+
+def _carry_summary(
+    carry: MidnightCarry | None,
+    tomorrow_available: bool,
+    midnight_kwh: float,
+    end_value: float,
+    currency: str,
+) -> str:
+    if not tomorrow_available:
+        return (
+            f"Tomorrow's prices aren't published yet: ≈{midnight_kwh:.1f} kWh "
+            f"is left at midnight, valued at ≈{end_value:.2f} {currency}/kWh."
+        )
+    if carry is None:
+        return "Nothing bought tonight for tomorrow."
+    return (
+        f"Buys ≈{carry.kwh:.1f} kWh tonight for tomorrow: costs ≈{carry.cost:.2f} "
+        f"{currency} before midnight, saves ≈{carry.value:.2f} {currency} after, "
+        f"net ≈{carry.net:.2f} {currency}."
+    )
+
+
+def _carried_in(
+    live: list[PeriodData],
+    inputs: dict,
+    battery_settings: BatterySettings,
+    midnight: int,
+    first_period_index: int,
+    currency: str,
+) -> StrategySection | None:
+    """Energy already in the pack at the horizon start, and where the plan uses it."""
+    held = _usable(inputs["initial_soe"], battery_settings)
+    if held < SOE_STEP_KWH:
+        return None
+    remaining = held
+    used = []
+    for p in live:
+        out = min(
+            remaining, max(0.0, p.energy.battery_soe_start - p.energy.battery_soe_end)
+        )
+        used.append(out)
+        remaining -= out
+    windows = _windows(used, [0.0] * len(used), 0, first_period_index)
+    where = f"used {_describe(windows)}" if windows else "not used within the horizon"
+    return StrategySection(
+        label="Already in the battery",
+        summary=(
+            f"≈{held:.1f} kWh at ≈{inputs['initial_cost_basis']:.2f} "
+            f"{currency}/kWh, {where}."
+        ),
+        net=None,
     )
 
 

@@ -1724,6 +1724,8 @@ class BatterySystemManager:
             latest.optimization_result,
             self.battery_settings,
             self.home_settings.currency,
+            latest.optimization_period,
+            get_period_count(time_utils.today()),
         )
         self._day_strategy_cache = (latest, strategy)
         return strategy

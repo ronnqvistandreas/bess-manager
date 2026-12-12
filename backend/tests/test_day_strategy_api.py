@@ -7,7 +7,7 @@ from api import router
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core.bess import battery_system_manager
+from core.bess import battery_system_manager, day_strategy
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_battery_algorithm import optimize_battery_schedule
 from core.bess.schedule_store import ScheduleStore
@@ -73,6 +73,17 @@ def test_day_strategy_requires_an_optimization_result(manager):
 
 def test_endpoint_returns_camel_case_strategy(manager, monkeypatch):
     _store(manager)
+    body = _get_strategy(manager, monkeypatch)
+
+    assert body["kind"] == "charge_and_use"
+    assert body["currency"] == manager.home_settings.currency
+    assert body["breakdown"]["net"] > 0
+    assert "breakEvenChargePrice" in body
+    assert body["tomorrowPricesAvailable"] is False
+    assert [s["label"] for s in body["sections"]] == ["Rest of today"]
+
+
+def _get_strategy(manager, monkeypatch):
     controller = MagicMock()
     controller.system.is_configured = True
     controller.system.home_settings = manager.home_settings
@@ -82,8 +93,56 @@ def test_endpoint_returns_camel_case_strategy(manager, monkeypatch):
     response = _client.get("/api/day-strategy")
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["kind"] == "charge_and_use"
-    assert body["currency"] == manager.home_settings.currency
-    assert body["breakdown"]["net"] > 0
-    assert "breakEvenChargePrice" in body
+    return response.json()
+
+
+def _store_two_days(manager, periods_today: int) -> None:
+    """A plan that buys before midnight for tomorrow; midnight is 16 periods in."""
+    today, tomorrow = 16, 16
+    buy = [1.5] * 12 + [0.3] * 4 + [4.0] * 8 + [1.5] * 8
+    assert len(buy) == today + tomorrow
+    result = optimize_battery_schedule(
+        buy_price=buy,
+        sell_price=[p * 0.5 for p in buy],
+        home_consumption=[0.3] * len(buy),
+        solar_production=[0.0] * len(buy),
+        initial_soe=manager.battery_settings.min_soe_kwh,
+        battery_settings=manager.battery_settings,
+        period_duration_hours=0.25,
+    )
+    manager.schedule_store.store_schedule(
+        result, optimization_period=periods_today - today
+    )
+
+
+@pytest.mark.parametrize("periods_today", [92, 96, 100])
+def test_endpoint_explains_the_midnight_carry_on_any_length_day(
+    manager, monkeypatch, periods_today
+):
+    manager.battery_settings = BatterySettings(
+        total_capacity=20.0, min_action_profit_threshold=0.0, standby_loss_kw=0.0
+    )
+    _store_two_days(manager, periods_today)
+    monkeypatch.setattr(
+        "core.bess.battery_system_manager.get_period_count", lambda _: periods_today
+    )
+    calls = []
+    real = day_strategy.optimize_battery_schedule
+    monkeypatch.setattr(
+        day_strategy,
+        "optimize_battery_schedule",
+        lambda *a, **kw: calls.append(1) or real(*a, **kw),
+    )
+
+    body = _get_strategy(manager, monkeypatch)
+
+    assert body["tomorrowPricesAvailable"] is True
+    assert [s["label"] for s in body["sections"]] == [
+        "Rest of today",
+        "Carried over midnight",
+        "Tomorrow",
+    ]
+    assert body["carry"]["kwh"] > 0
+    assert body["carry"]["servedWindows"]
+    assert "tonight for tomorrow" in body["carrySummary"]
+    assert len(calls) <= 3

@@ -9,6 +9,27 @@ interface StrategyBreakdown {
   net: number;
 }
 
+interface StrategySection {
+  label: string;
+  summary: string;
+  net: number | null;
+}
+
+interface ServedWindow {
+  start: string;
+  end: string;
+  kwh: number;
+  avgPrice: number;
+}
+
+interface MidnightCarry {
+  kwh: number;
+  cost: number;
+  value: number;
+  net: number;
+  servedWindows: ServedWindow[];
+}
+
 interface DayStrategy {
   kind: 'charge_and_use' | 'export' | 'idle';
   verdict: string;
@@ -17,9 +38,33 @@ interface DayStrategy {
   breakEvenChargePrice: number | null;
   breakEvenDischargePrice: number | null;
   alternative: { label: string; costDifference: number } | null;
+  horizonStart: string;
+  horizonEnd: string;
+  tomorrowPricesAvailable: boolean;
+  endValuePerKwh: number;
+  midnightChargeKwh: number;
+  sections: StrategySection[];
+  carry: MidnightCarry | null;
+  carrySummary: string;
+  carriedIn: StrategySection | null;
 }
 
+const REFRESH_MS = 60000;
+
 const fmt = (value: number, currency: string) => `≈ ${value.toFixed(2)} ${currency}`;
+
+const horizonLabel = (start: string, end: string) => {
+  const startDate = new Date(start);
+  const endDate = new Date(end);
+  // A horizon ending at midnight reads as 24:00 of the day that ends
+  const endsAtMidnight = endDate.getHours() === 0 && endDate.getMinutes() === 0;
+  const lastMoment = endsAtMidnight ? new Date(endDate.getTime() - 60000) : endDate;
+  const weekday =
+    lastMoment.toDateString() === startDate.toDateString()
+      ? ''
+      : `${lastMoment.toLocaleDateString(undefined, { weekday: 'short' })} `;
+  return `Now → ${weekday}${endsAtMidnight ? '24:00' : endDate.toTimeString().slice(0, 5)}`;
+};
 
 export const DayStrategyCard: React.FC = () => {
   const [strategy, setStrategy] = useState<DayStrategy | null>(null);
@@ -28,28 +73,45 @@ export const DayStrategyCard: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .get('/api/day-strategy')
-      .then(response => {
-        if (!cancelled) setStrategy(response.data);
-      })
-      .catch(error => {
-        // 503 means no optimization has run yet; anything else is a real failure
-        if (cancelled) return;
-        setStrategy(null);
-        if (error?.response?.status !== 503) setFailed(true);
-      });
+    const load = () =>
+      api
+        .get('/api/day-strategy')
+        .then(response => {
+          if (cancelled) return;
+          setStrategy(response.data);
+          setFailed(false);
+        })
+        .catch(error => {
+          // 503 means no optimization has run yet; anything else is a real failure.
+          // Keep showing the last strategy through a transient failure.
+          if (cancelled) return;
+          if (error?.response?.status === 503) {
+            setStrategy(null);
+            setFailed(false);
+          } else {
+            setFailed(true);
+          }
+        });
+    load();
+    const interval = setInterval(load, REFRESH_MS);
     return () => {
       cancelled = true;
+      clearInterval(interval);
     };
   }, []);
 
-  if (failed) {
+  if (failed && !strategy) {
     return (
-      <div className="text-sm text-red-600 dark:text-red-400">Could not load today&apos;s strategy.</div>
+      <div className="text-sm text-red-600 dark:text-red-400">Could not load the battery strategy.</div>
     );
   }
-  if (!strategy) return null;
+  if (!strategy) {
+    return (
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 text-sm text-gray-500 dark:text-gray-400">
+        Working out the strategy…
+      </div>
+    );
+  }
 
   const { breakdown, currency } = strategy;
   const rows: [string, number][] = [
@@ -59,11 +121,16 @@ export const DayStrategyCard: React.FC = () => {
     ['Battery wear', -breakdown.wearCost],
     ['Net', breakdown.net],
   ];
+  const sections = strategy.carriedIn ? [strategy.carriedIn, ...strategy.sections] : strategy.sections;
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
-      <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">Today&apos;s strategy</h2>
+    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 max-w-2xl">
+      <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Battery strategy</h2>
+      <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+        {horizonLabel(strategy.horizonStart, strategy.horizonEnd)}
+      </p>
       <p className="text-gray-700 dark:text-gray-300">{strategy.verdict}</p>
+      <p className="mt-2 text-gray-700 dark:text-gray-300">{strategy.carrySummary}</p>
       <button
         type="button"
         onClick={() => setExpanded(!expanded)}
@@ -73,7 +140,26 @@ export const DayStrategyCard: React.FC = () => {
       </button>
       {expanded && (
         <div className="mt-3 space-y-3 text-sm text-gray-700 dark:text-gray-300">
-          <table className="w-full max-w-md">
+          {sections.map(section => (
+            <div key={section.label}>
+              <div className="flex justify-between gap-2 font-medium text-gray-900 dark:text-white">
+                <span>{section.label}</span>
+                {section.net !== null && <span>{fmt(section.net, currency)}</span>}
+              </div>
+              <p>{section.summary}</p>
+              {section.label === 'Carried over midnight' && strategy.carry && strategy.carry.servedWindows.length > 0 && (
+                <ul className="mt-1 list-disc pl-5">
+                  {strategy.carry.servedWindows.map(w => (
+                    <li key={`${w.start}-${w.end}`}>
+                      Tonight&apos;s energy used {w.start}–{w.end}: {w.kwh.toFixed(1)} kWh, avoiding ≈{' '}
+                      {w.avgPrice.toFixed(2)} {currency}/kWh
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+          <table className="w-full">
             <tbody>
               {rows.map(([label, value]) => (
                 <tr key={label}>

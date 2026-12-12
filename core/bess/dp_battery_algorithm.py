@@ -768,6 +768,15 @@ def print_optimization_results(results, buy_prices, sell_prices):
     logger.info("\n".join(output))
 
 
+def _exceeds_charge_cap(
+    charge_cap: tuple[int, float] | None, period: int, next_soe: float
+) -> bool:
+    if charge_cap is None or charge_cap[0] != period:
+        return False
+    # Half a grid step of slack: states live on the SOE grid, a cap rarely does
+    return next_soe > charge_cap[1] + SOE_STEP_KWH / 2
+
+
 def _run_dynamic_programming(
     horizon: int,
     buy_price: list[float],
@@ -783,6 +792,7 @@ def _run_dynamic_programming(
     max_charge_power_per_period: list[float] | None = None,
     allow_battery_export: bool = True,
     forced_cycle: tuple[Sequence[int], Sequence[int]] | None = None,
+    charge_cap: tuple[int, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """
     Enhanced DP that stores the PeriodData objects calculated during optimization.
@@ -883,6 +893,8 @@ def _run_dynamic_programming(
                     or next_soe > battery_settings.max_soe_kwh
                 ):
                     continue
+                if _exceeds_charge_cap(charge_cap, t, next_soe):
+                    continue
 
                 # Compute reward scalars only — no dataclass allocation in hot path
                 reward, new_cost_basis = _compute_reward(
@@ -943,7 +955,9 @@ def _run_dynamic_programming(
                     - solar_production[t] * sell_price[t]
                 )
                 se_value = se_reward + V[t + 1, se_next_i]
-                if se_value > best_value:
+                if se_value > best_value and not _exceeds_charge_cap(
+                    charge_cap, t, se_next_soe
+                ):
                     best_value = se_value
                     _solar_export_selected = True
                     best_next_soe = se_next_soe
@@ -990,7 +1004,9 @@ def _run_dynamic_programming(
             else:
                 # No valid action found - create a default IDLE PeriodData
                 # This can happen at boundary states (e.g., max SOE with unprofitable discharge)
-                logger.warning(
+                # With a charge cap, many states are legitimately unreachable
+                log = logger.debug if charge_cap is not None else logger.warning
+                log(
                     f"No valid action found for period {t}, state {i} (SOE={soe:.1f}). "
                     f"Creating default IDLE state."
                 )
@@ -1060,14 +1076,17 @@ def _run_dynamic_programming(
                     (idle_next_soe - battery_settings.min_soe_kwh) / SOE_STEP_KWH
                 )
                 idle_next_i = min(max(0, idle_next_i), len(soe_levels) - 1)
-                V[t, i] = (
-                    -(
-                        idle_grid_imported * buy_price[t]
-                        - idle_grid_exported * sell_price[t]
-                        + idle_wear_cost
+                if _exceeds_charge_cap(charge_cap, t, idle_next_soe):
+                    V[t, i] = float("-inf")
+                else:
+                    V[t, i] = (
+                        -(
+                            idle_grid_imported * buy_price[t]
+                            - idle_grid_exported * sell_price[t]
+                            + idle_wear_cost
+                        )
+                        + V[t + 1, idle_next_i]
                     )
-                    + V[t + 1, idle_next_i]
-                )
 
             # Update cost basis for next time step
             if best_action != 0 and t + 1 < horizon:
@@ -1076,6 +1095,15 @@ def _run_dynamic_programming(
                 )
                 next_i = min(max(0, next_i), len(soe_levels) - 1)
                 C[t + 1, next_i] = best_new_cost_basis
+
+    if charge_cap is not None:
+        start_i = round((initial_soe - battery_settings.min_soe_kwh) / SOE_STEP_KWH)
+        start_i = min(max(0, start_i), len(soe_levels) - 1)
+        if V[0, start_i] == float("-inf"):
+            raise ValueError(
+                f"Charge cap {charge_cap[1]:.2f} kWh at period {charge_cap[0]} "
+                f"is unreachable from initial_soe={initial_soe:.2f} kWh"
+            )
 
     # Final safety check
     if max_charge_power_per_period is not None:
@@ -1235,6 +1263,7 @@ def optimize_battery_schedule(
     max_charge_power_per_period: list[float] | None = None,
     allow_battery_export: bool = True,
     forced_cycle: tuple[Sequence[int], Sequence[int]] | None = None,
+    charge_cap: tuple[int, float] | None = None,
 ) -> OptimizationResult:
     """
     Battery optimization that eliminates dual cost calculation by using
@@ -1262,6 +1291,9 @@ def optimize_battery_schedule(
             strongest feasible power in the first set, a discharge in the second, and
             idle elsewhere, bypassing profitability checks and the profit gate
             (counterfactual: "what would one cycle have earned").
+        charge_cap: (period, soe_kwh). The state of energy at the end of that period may
+            not exceed soe_kwh (counterfactual: "what if nothing extra were carried
+            over midnight").
 
     Returns:
         OptimizationResult with optimal battery schedule
@@ -1320,6 +1352,7 @@ def optimize_battery_schedule(
         max_charge_power_per_period=max_charge_power_per_period,
         allow_battery_export=allow_battery_export,
         forced_cycle=forced_cycle,
+        charge_cap=charge_cap,
     )
 
     # Step 2: Re-simulate optimal path with chained SOE (not discrete grid cells)
