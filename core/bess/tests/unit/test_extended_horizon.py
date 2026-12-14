@@ -240,6 +240,20 @@ class TestCalculateTerminalValue:
         # Should be avg_buy * efficiency_discharge - cycle_cost > 0
         assert terminal_value > 0.0
 
+    def test_capped_at_cheapest_buy_price_per_stored_kwh(self):
+        """Holding must never be worth more than re-buying the cheapest kWh."""
+        source = MockSource([1.0] * 96)
+        system = _make_system(source)
+        settings = system.battery_settings
+
+        # Median price is high, but the cheapest remaining hour is 2.0.
+        buy_prices = [2.0] * 4 + [4.0] * 46
+        terminal_value = system._calculate_terminal_value(
+            buy_prices=buy_prices, optimization_period=46
+        )
+
+        assert terminal_value == pytest.approx(2.0 / settings.efficiency_charge)
+
     def test_floored_at_zero(self):
         """Terminal value should never be negative."""
         source = MockSource([0.1] * 96)

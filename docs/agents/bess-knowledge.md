@@ -52,7 +52,9 @@ efficiency losses and updates the **cost basis** of stored energy.
 
 **Objective**: Minimize net electricity cost (grid import cost minus export
 revenue) while accounting for battery cycle degradation costs and a terminal
-value for energy remaining at end of horizon.
+value for energy remaining at end of horizon (median buy price after
+losses, capped at the cheapest remaining buy price ÷ charge efficiency; 0 when
+tomorrow's prices are in the horizon).
 
 **Cost basis tracking (FIFO)**: When the battery charges at different prices
 over time, the system tracks the cost of stored energy using FIFO (first-in,

@@ -2009,7 +2009,8 @@ class BatterySystemManager:
         When the horizon already extends past today (i.e. tomorrow's prices are
         included), return 0.0 since the DP has explicit future data. Otherwise,
         estimate value from the median buy price adjusted for efficiency
-        and cycle cost.
+        and cycle cost, capped at the cheapest remaining buy price divided by
+        the charge efficiency (what re-buying that kWh would cost).
 
         Using the median avoids inflating the terminal value with peak prices.
 
@@ -2042,14 +2043,19 @@ class BatterySystemManager:
             median_price * self.battery_settings.efficiency_discharge
             - self.battery_settings.cycle_cost_per_kwh
         )
-        terminal_value = max(0.0, terminal_value)
+        # Energy held at midnight can be re-bought at the cheapest remaining
+        # price, so it is never worth more than that. Without the cap the DP
+        # grid-charges at today's cheap hours just to end the day full.
+        rebuy_cost = min(buy_prices) / self.battery_settings.efficiency_charge
+        terminal_value = max(0.0, min(terminal_value, rebuy_cost))
 
         logger.info(
-            "Terminal value: %.3f/kWh (median_price=%.3f, efficiency=%.2f, cycle_cost=%.3f)",
+            "Terminal value: %.3f/kWh (median_price=%.3f, efficiency=%.2f, cycle_cost=%.3f, rebuy_cap=%.3f)",
             terminal_value,
             median_price,
             self.battery_settings.efficiency_discharge,
             self.battery_settings.cycle_cost_per_kwh,
+            rebuy_cost,
         )
         return terminal_value
 

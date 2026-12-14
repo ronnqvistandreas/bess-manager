@@ -141,6 +141,11 @@ def _discretize_state_action_space(
         max_power + POWER_STEP_KW,
         POWER_STEP_KW,
     )
+    # The grid only hits 0 kW when max power is an even multiple of the step;
+    # idle must always be a choice or the plan hovers at +-0.1 kW paying standby.
+    power_levels = np.append(power_levels, 0.0)
+    power_levels[np.abs(power_levels) < POWER_TOLERANCE_KW] = 0.0
+    power_levels = np.unique(power_levels)
 
     return soe_levels, power_levels
 

@@ -434,3 +434,33 @@ def test_stored_energy_is_used_in_the_peak_when_it_beats_idling():
 
     peak = result.period_data[12:19]
     assert all(p.energy.battery_discharged > 0.2 for p in peak)
+
+
+@pytest.mark.parametrize("max_power_kw", [9.4, 9.5])
+def test_peak_plan_does_not_depend_on_max_power_hitting_the_step_grid(max_power_kw):
+    """Max power that is an odd multiple of 0.1 kW must still allow a true idle.
+
+    Without a 0 kW action the plan hovers at +-0.1 kW outside the peak and pays
+    standby loss, which erodes the stored energy before the peak arrives.
+    """
+    settings = _battery_settings(
+        min_soc=10,
+        cycle_cost_per_kwh=0.35,
+        max_charge_power_kw=max_power_kw,
+        max_discharge_power_kw=max_power_kw,
+    )
+    buy = [4.0] * 8 + [5.5] * 8 + [4.0] * 60
+
+    result = optimize_battery_schedule(
+        buy_price=buy,
+        sell_price=[p * 0.3 for p in buy],
+        home_consumption=[0.25] * len(buy),
+        solar_production=[0.0] * len(buy),
+        initial_soe=6.8,
+        battery_settings=settings,
+        period_duration_hours=0.25,
+        terminal_value_per_kwh=3.9,
+    )
+
+    peak_discharge = sum(p.energy.battery_discharged for p in result.period_data[8:16])
+    assert peak_discharge > 2.0
