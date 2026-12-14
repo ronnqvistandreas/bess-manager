@@ -59,7 +59,7 @@ over time, the system tracks the cost of stored energy using FIFO (first-in,
 first-out) accounting.  When the battery discharges, the oldest (cheapest)
 energy is used first.  This determines the true profit of a discharge action.
 
-**Profit threshold**: After optimization, total savings are compared against
+**Profit threshold**: After optimization, savings versus the all-IDLE schedule are compared against
 a minimum threshold scaled by remaining day fraction.  If savings are too
 low, the schedule is rejected in favor of all-IDLE to prevent cycling for
 marginal gains.

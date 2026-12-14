@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from core.bess import time_utils
+from core.bess import day_strategy, time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.exceptions import PriceDataUnavailableError
 from core.bess.price_manager import MockSource
@@ -298,3 +298,47 @@ class TestScheduleTruncation:
         assert len(dp_schedule.state_of_energy) <= today_count
         assert len(dp_schedule.prices) <= today_count
         assert len(dp_schedule.strategic_intents) <= today_count
+
+
+class TestStoredScheduleStartingEnergy:
+    """The Battery strategy must see the energy that is actually in the battery."""
+
+    @patch("core.bess.battery_system_manager.SensorCollector", MockSensorCollector)
+    def test_stored_plan_starts_from_the_current_battery_energy(
+        self, quarterly_prices_24h
+    ):
+        source = DSTAwareMockSource(quarterly_prices_24h)
+        controller = MockHomeAssistantController()
+        controller.settings["battery_soc"] = 50
+        system = _make_system(source, controller)
+        system._initial_soc_pct = 10.0  # the battery was nearly empty at midnight
+
+        prices, price_entries = system._get_price_data(prepare_next_day=False)
+        assert prices is not None and price_entries is not None
+        gathered = system._gather_optimization_data(
+            period=40,
+            current_soc=50.0,
+            prepare_next_day=False,
+            period_count=len(prices),
+        )
+        assert gathered is not None
+        optimization_period, optimization_data = gathered
+        result = system._run_optimization(
+            optimization_period, optimization_data, prices, price_entries, False
+        )
+        assert result is not None
+        system._create_updated_schedule(
+            optimization_period, result, prices, optimization_data, True, False
+        )
+
+        stored = system.schedule_store.get_latest_schedule()
+        assert stored is not None
+        strategy = day_strategy.build_day_strategy(
+            stored.optimization_result,
+            system.battery_settings,
+            "SEK",
+            optimization_period,
+            get_period_count(time_utils.today()),
+        )
+        assert strategy.carried_in is not None
+        assert strategy.carried_in.label == "Already in the battery"

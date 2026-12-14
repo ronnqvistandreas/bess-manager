@@ -281,7 +281,7 @@ The DP algorithm uses **backward induction** to find the globally optimal batter
 
 **Output**: For each period, the algorithm produces the optimal battery action, the resulting detailed energy flows (solar-to-home, grid-to-battery, etc.), economic data (costs, savings), and the strategic intent classification.
 
-**Profit threshold**: After optimization, total savings are compared against a horizon-scaled minimum threshold. If savings are too low relative to remaining day fraction, the schedule is rejected in favor of all-IDLE to prevent excessive cycling for marginal gains.
+**Profit threshold**: After optimization, savings versus the all-IDLE schedule (including the end-of-horizon value of the stored energy difference) are compared against a horizon-scaled minimum threshold. If savings are too low relative to remaining day fraction, the schedule is rejected in favor of all-IDLE to prevent excessive cycling for marginal gains.
 
 ### Energy Flow Calculation
 

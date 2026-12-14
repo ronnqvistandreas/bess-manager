@@ -2334,19 +2334,6 @@ class BatterySystemManager:
                         period_data.decision.strategic_intent
                     )
 
-            # Store initial SOE (kWh) in OptimizationResult for DailyViewBuilder.
-            # _initial_soc_pct and _get_current_battery_soc() return SOC percent (0-100);
-            # convert to kWh before storing so input_data["initial_soe"] is always kWh.
-            total_cap = self.battery_settings.total_capacity
-            if self._initial_soc_pct is not None:
-                result.input_data["initial_soe"] = (
-                    self._initial_soc_pct / 100.0 * total_cap
-                )
-            elif not prepare_next_day:
-                current_soc = self._get_current_battery_soc()
-                if current_soc is not None:
-                    result.input_data["initial_soe"] = current_soc / 100.0 * total_cap
-
             # Store in schedule store - now using OptimizationResult directly
             self.schedule_store.store_schedule(
                 optimization_result=result,

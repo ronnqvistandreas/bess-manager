@@ -410,3 +410,27 @@ def test_idle_below_floor_plans_no_phantom_grid_charge():
     assert period.energy.battery_charged == pytest.approx(0.0)
     assert period.energy.battery_soe_end == pytest.approx(1.8)
     assert period.economic.hourly_savings >= 0.0
+
+
+def test_stored_energy_is_used_in_the_peak_when_it_beats_idling():
+    """Stored energy plus standby loss must not make every plan fail the gate.
+
+    The idle fallback only drains the pack through standby, so a plan that
+    spends the stored energy in the peak is accepted when it is cheaper than that.
+    """
+    settings = _battery_settings(min_soc=10)
+    buy = [4.0] * 12 + [5.5] * 8 + [4.0] * 4
+
+    result = optimize_battery_schedule(
+        buy_price=buy,
+        sell_price=[p * 0.3 for p in buy],
+        home_consumption=[0.25] * 24,
+        solar_production=[0.0] * 24,
+        initial_soe=6.0,
+        battery_settings=settings,
+        period_duration_hours=0.25,
+        terminal_value_per_kwh=3.9,
+    )
+
+    peak = result.period_data[12:19]
+    assert all(p.energy.battery_discharged > 0.2 for p in peak)

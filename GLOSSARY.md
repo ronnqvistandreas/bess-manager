@@ -40,7 +40,7 @@ Wear cost applied per kWh of energy stored (grid charge and passive solar storag
 _Avoid_: Standby cost, degradation rate
 
 **Minimum action profit threshold**:
-Total expected savings (in local currency) required before the optimizer executes a schedule instead of falling back to all-IDLE. Scales proportionally with the remaining horizon.
+Expected savings over the all-IDLE schedule (in local currency) required before the optimizer executes a schedule instead of falling back to all-IDLE. Scales proportionally with the remaining horizon.
 _Avoid_: Per-kWh profit bar, daily profit target
 
 **Solar load-support override**:

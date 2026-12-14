@@ -1462,13 +1462,28 @@ def optimize_battery_schedule(
     # Calculate savings directly - renamed variables for clarity
     grid_to_battery_solar_savings = total_base_cost - total_optimized_cost
 
-    initial_usable_energy = max(0.0, initial_soe - battery_settings.min_soe_kwh)
-    final_usable_energy = max(0.0, current_soe - battery_settings.min_soe_kwh)
-    usable_energy_delta = final_usable_energy - initial_usable_energy
-    terminal_value_contribution = usable_energy_delta * terminal_value_per_kwh
-    profitability_gate_savings = (
-        grid_to_battery_solar_savings + terminal_value_contribution
+    # The gate measures the plan against the all-IDLE schedule it would be replaced
+    # with, not against a house without a battery: stored energy and standby loss
+    # make idling itself cost money, which would otherwise fail every plan.
+    idle_result = _create_idle_schedule(
+        horizon=horizon,
+        buy_price=buy_price,
+        sell_price=sell_price,
+        home_consumption=home_consumption,
+        solar_production=solar_production,
+        initial_soe=initial_soe,
+        battery_settings=battery_settings,
+        dt=dt,
     )
+    idle_cost = sum(h.economic.hourly_cost for h in idle_result.period_data)
+    idle_final_soe = idle_result.period_data[-1].energy.battery_soe_end
+
+    within_horizon_savings = idle_cost - total_optimized_cost
+    final_usable_energy = max(0.0, current_soe - battery_settings.min_soe_kwh)
+    idle_final_usable_energy = max(0.0, idle_final_soe - battery_settings.min_soe_kwh)
+    usable_energy_delta = final_usable_energy - idle_final_usable_energy
+    terminal_value_contribution = usable_energy_delta * terminal_value_per_kwh
+    profitability_gate_savings = within_horizon_savings + terminal_value_contribution
 
     economic_summary = EconomicSummary(
         grid_only_cost=total_base_cost,
@@ -1517,19 +1532,9 @@ def optimize_battery_schedule(
             f"effective threshold ({effective_threshold:.2f} {currency}) "
             f"(configured: {battery_settings.min_action_profit_threshold:.2f}, "
             f"horizon: {horizon}/{total_periods} periods, scale: {horizon_fraction:.2f}, "
-            f"within-horizon: {grid_to_battery_solar_savings:.2f}, "
-            f"terminal inventory: {terminal_value_contribution:.2f}). "
+            f"within-horizon vs idle: {within_horizon_savings:.2f}, "
+            f"terminal inventory vs idle: {terminal_value_contribution:.2f}). "
             f"Using all-IDLE schedule instead."
-        )
-        idle_result = _create_idle_schedule(
-            horizon=horizon,
-            buy_price=buy_price,
-            sell_price=sell_price,
-            home_consumption=home_consumption,
-            solar_production=solar_production,
-            initial_soe=initial_soe,
-            battery_settings=battery_settings,
-            dt=dt,
         )
         idle_result.input_data.update(optimizer_context)
         return idle_result

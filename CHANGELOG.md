@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - **Optimizer no longer plans grid charging faster than the battery accepts** — it plans against `maxChargePowerKw` (the ceiling measured at the battery) and a new `maxGridChargePowerKw` cap (match ShinePhone → max charge power from grid) that limits only the grid share of charging. The retired `chargingPowerRate` setting is removed (existing installs migrate automatically) and the Inverter page shows the live charge rate read from the inverter. Safety Margin Factor must be between 0 and 1 (for example 0.9); values above 1 are rejected, and a stored value above 1 is reset to 1.0 on load.
 - **Sunny IDLE no longer predicts fake standby discharge** — with solar covering home load (including inverter overhead), predicted `battery_discharged` stays at 0 and the pack does not bleed. Night/low-solar drain above the reserve floor is unchanged. Consumption forecasts use raw sensor values; the DP subtracts standby only when simulated SOE is at the floor.
+- **Profitability gate no longer discards every plan when energy is already stored** — the gate compared each plan with a house that has no battery, so stored energy and standby loss made all-IDLE (and every other plan) look like a loss, and the optimizer fell back to all-IDLE all day after an overnight grid charge. The plan is now compared with the all-IDLE schedule it would replace, including the end-of-horizon value of the energy each one leaves in the battery.
+- **Battery strategy card shows the energy actually in the battery** — the stored plan's starting energy was overwritten with the midnight level, so the card assumed an empty battery and gave no reason for energy that had been bought.
 
 ## [9.4.0] - 2026-06-12
 
