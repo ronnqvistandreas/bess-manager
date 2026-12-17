@@ -9,6 +9,7 @@ schedule persistence using PeriodData structures.
 from unittest.mock import patch
 
 from core.bess.models import PeriodData
+from core.bess.strategy_log import StrategyLogStore
 
 
 class TestScheduleCreation:
@@ -500,3 +501,31 @@ class TestChargeRateHardwareWrite:
             "SOLAR_STORAGE must reset charge_rate to 100 — stale 0 from "
             f"EXPORT_ARBITRAGE was not overwritten: {mock_controller.calls['charge_rate']}"
         )
+
+
+class TestStrategyLog:
+    """The strategy log records the plan's explanation after each schedule update."""
+
+    def test_first_schedule_update_of_the_day_is_logged(
+        self, quarterly_battery_system, tmp_path
+    ):
+        system = quarterly_battery_system
+        system.strategy_log_store = StrategyLogStore(tmp_path / "log.json")
+
+        assert system.update_battery_schedule(32)
+
+        entries = system.strategy_log_store.entries()
+        assert len(entries) == 1
+        assert "first_plan_of_day" in entries[0].reasons
+        assert entries[0].strategy["verdict"]
+        assert "standby_loss_kw" in entries[0].settings
+
+    def test_preparing_tomorrow_does_not_write_to_the_log(
+        self, quarterly_battery_system, tmp_path
+    ):
+        system = quarterly_battery_system
+        system.strategy_log_store = StrategyLogStore(tmp_path / "log.json")
+
+        assert system.update_battery_schedule(0, prepare_next_day=True)
+
+        assert system.strategy_log_store.entries() == []

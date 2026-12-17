@@ -914,6 +914,19 @@ def get_day_strategy():
     return convert_keys_to_camel_case(dataclasses.asdict(strategy))
 
 
+@router.get("/api/strategy-log")
+def get_strategy_log():
+    """Why the strategy changed: frozen day-strategy explanations from today and yesterday."""
+    from app import bess_controller
+
+    _require_configured_system(bess_controller)
+
+    entries = bess_controller.system.strategy_log_store.entries_today_and_yesterday()
+    return convert_keys_to_camel_case(
+        {"entries": [dataclasses.asdict(e) for e in entries]}
+    )
+
+
 @router.get("/api/decision-intelligence")
 async def get_decision_intelligence():
     """

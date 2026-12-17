@@ -107,6 +107,22 @@ _Avoid_: Break point, threshold (collides with minimum action profit threshold)
 A plain-language explanation of the battery's overall decision (cycle, export, or stay idle) over the whole planning horizon: from now to midnight, and on to the end of tomorrow once tomorrow's prices are published. Justified by comparing the chosen plan against counterfactual plans and stating the break-even prices, and split into sections (rest of today, tomorrow). Answers "why are we (not) buying or selling?" at horizon level, not per period. UI label: "Battery strategy"; the code and API keep the name day strategy.
 _Avoid_: Decision framework, decision intelligence (the unused per-period explanation code), economic chain
 
+**Strategy log**:
+A record of the day strategy over time, so the home owner can look back and see why the battery charged, sold, or stayed idle at a past moment. Each entry is the day strategy exactly as it was explained at that moment, together with the settings in force then; entries are never re-explained with later code or settings. Recorded at strategy changes and anchors, not at every optimization. Kept for 30 days.
+_Avoid_: Decision log (collides with per-period decisions), decision intelligence, strategy history
+
+**Strategy change**:
+A moment at which the day strategy's overall stance flips: between staying idle, charging and using, and exporting, or when grid charging appears in or disappears from the plan. Moving an already planned grid charge to other hours is not a strategy change. An entry in the strategy log.
+_Avoid_: Schedule change (the schedule can change without the stance changing), decision change
+
+**Anchor**:
+A strategy log entry recorded at a fixed moment whether or not the stance changed: the first plan of the day, the plan made when tomorrow's prices arrive, and the plan made after the home owner changes a setting.
+_Avoid_: Checkpoint, snapshot (prediction snapshots are a different record)
+
+**Main cost**:
+The largest of the costs weighed against a day strategy's price spread: standby loss, round-trip efficiency loss, or wear. When the strategy is idle it is the reason the battery is not used; otherwise it is what came closest to stopping it.
+_Avoid_: Dominant reason, blocker
+
 **Midnight carry**:
 Energy the plan deliberately holds at midnight beyond what doing nothing would hold, bought before midnight to be used after it. Its cost (extra spent before midnight) and value (extra saved after) come from comparing the plan with a no-carry plan that holds no more than doing nothing at midnight. Only exists once tomorrow's prices are published.
 _Avoid_: Overnight arbitrage, carry-over (ambiguous with cost basis carried over)

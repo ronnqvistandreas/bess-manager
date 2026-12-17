@@ -318,6 +318,7 @@ class DebugDataExport:
     todays_log_content: str
     log_file_info: dict
     ha_ws_discovery: dict = field(default_factory=dict)
+    strategy_log: list[dict] = field(default_factory=list)
     compact: bool = True
 
 
@@ -402,6 +403,7 @@ class DebugDataAggregator:
             todays_log_content=self._read_todays_log(compact=compact),
             log_file_info=self._get_log_file_info(),
             ha_ws_discovery=self._serialize_ha_ws_discovery(),
+            strategy_log=self._serialize_strategy_log(compact=compact),
             compact=compact,
         )
 
@@ -899,6 +901,12 @@ class DebugDataAggregator:
         except Exception as e:
             logger.exception(f"Failed to serialize snapshots: {e}")
             return []
+
+    def _serialize_strategy_log(self, compact: bool = True) -> list[dict]:
+        """Strategy log entries: yesterday and today when compact, all retained otherwise."""
+        store = self.system.strategy_log_store
+        entries = store.entries_today_and_yesterday() if compact else store.entries()
+        return [asdict(e) for e in entries]
 
     def _summarize_snapshots(self) -> dict:
         """Create summary statistics for prediction snapshots.

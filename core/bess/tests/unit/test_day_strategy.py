@@ -73,6 +73,7 @@ def test_charge_and_use_day_reports_saving_and_break_evens():
     strategy = build_day_strategy(result, settings, "SEK")
 
     assert strategy.kind == "charge_and_use"
+    assert strategy.grid_charging
     assert strategy.breakdown.net == pytest.approx(
         result.economic_summary.grid_to_battery_solar_savings, abs=0.01
     )
@@ -229,3 +230,51 @@ def test_an_empty_battery_has_nothing_already_in_it():
     result = _two_day_plan(settings, EVENING_BUY, MORNING_BUY)
 
     assert _two_day_strategy(result, settings).carried_in is None
+
+
+def _standby_bound_inputs(standby_loss_kw):
+    settings = BatterySettings(
+        total_capacity=20.0,
+        min_soc=10,
+        max_soc=100,
+        standby_loss_kw=standby_loss_kw,
+        min_action_profit_threshold=0.0,
+    )
+    buy = [2.0] * 8 + [3.2] * 16
+    result = _plan(settings, buy, [p * 0.5 for p in buy], settings.min_soe_kwh)
+    return settings, result
+
+
+def test_idle_day_names_standby_as_main_cost_when_holding_charge_is_what_stops_a_cycle():
+    settings, result = _standby_bound_inputs(0.3)
+
+    strategy = build_day_strategy(result, settings, "SEK")
+
+    assert strategy.kind == "idle"
+    assert not strategy.grid_charging
+    assert strategy.main_cost == "standby_loss"
+
+
+def test_standby_break_even_separates_charging_from_idling():
+    settings, result = _standby_bound_inputs(0.3)
+
+    break_even = day_strategy.standby_break_even(result, settings)
+
+    assert break_even is not None and 0 < break_even < 0.3
+    below, _ = _standby_bound_inputs(break_even - 0.02)
+    above, _ = _standby_bound_inputs(break_even + 0.02)
+    assert _plan_kind(below) != "idle"
+    assert _plan_kind(above) == "idle"
+
+
+def test_standby_break_even_is_none_when_even_zero_standby_would_not_charge():
+    settings = _settings()
+    result = _plan(settings, [1.0] * HORIZON, [0.5] * HORIZON, settings.min_soe_kwh)
+
+    assert day_strategy.standby_break_even(result, settings) is None
+
+
+def _plan_kind(settings):
+    buy = [2.0] * 8 + [3.2] * 16
+    result = _plan(settings, buy, [p * 0.5 for p in buy], settings.min_soe_kwh)
+    return build_day_strategy(result, settings, "SEK").kind

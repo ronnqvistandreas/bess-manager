@@ -13,6 +13,32 @@ from .debug_data_exporter import DebugDataExport
 logger = logging.getLogger(__name__)
 
 
+def format_strategy_log_table(entries: list[dict]) -> str:
+    """One row per strategy log entry: when, why recorded, stance, main cost, verdict."""
+    if not entries:
+        return "*No strategy changes recorded*"
+    rows = [
+        "| Time | Recorded because | Changed settings | Stance | Main cost | Standby break-even kW | Verdict |",
+        "|------|------------------|------------------|--------|-----------|-----------------------|---------|",
+    ]
+    for e in entries:
+        break_even = e["standby_break_even"]
+        if e["standby_break_even_pending"]:
+            shown = "pending"
+        else:
+            shown = f"{break_even:.2f}" if break_even is not None else ""
+        rows.append(
+            f"| {e['recorded_at'][:16].replace('T', ' ')} "
+            f"| {', '.join(e['reasons'])} "
+            f"| {', '.join(e['changed_settings'])} "
+            f"| {e['kind']} "
+            f"| {e['strategy']['main_cost']} "
+            f"| {shown} "
+            f"| {e['strategy']['verdict']} |"
+        )
+    return "\n".join(rows)
+
+
 class DebugReportFormatter:
     """Formats debug data export into markdown report."""
 
@@ -38,6 +64,7 @@ class DebugReportFormatter:
                 self._format_historical_data(export),
                 self._format_schedules(export),
                 self._format_snapshots(export),
+                self._format_strategy_log(export),
                 self._format_logs(export),
             ]
             return "\n\n".join(sections)
@@ -567,6 +594,26 @@ class DebugReportFormatter:
         table = "\n".join(rows)
 
         return summary_text + f"\n\n{table}"
+
+    def _format_strategy_log(self, export: DebugDataExport) -> str:
+        """Format the strategy log: a table, plus the full frozen explanations when not compact."""
+        section = (
+            f"## Strategy Log\n\n{len(export.strategy_log)} entries "
+            f"({'yesterday and today' if export.compact else 'all retained days'})\n\n"
+            f"{format_strategy_log_table(export.strategy_log)}"
+        )
+        if export.compact or not export.strategy_log:
+            return section
+        return section + f"""
+
+<details>
+<summary>Full Strategy Log Data (click to expand)</summary>
+
+```json
+{self._format_json(export.strategy_log)}
+```
+
+</details>"""
 
     def _format_logs(self, export: DebugDataExport) -> str:
         """Format logs section with file info.

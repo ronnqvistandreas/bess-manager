@@ -5,6 +5,7 @@ optimizer (see docs/adr/0004-day-strategy-via-on-demand-counterfactual-plans.md)
 Break-even prices are derived from the cost breakdown, so they are approximate.
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
@@ -20,6 +21,7 @@ from core.bess.settings import BatterySettings
 
 PERIOD_HOURS = 0.25
 _EPSILON = 1e-6
+_BISECTIONS = 5
 _INTENT_LABELS = {
     "GRID_CHARGING": "Charge from the grid",
     "SOLAR_STORAGE": "Store solar",
@@ -84,6 +86,9 @@ class MidnightCarry:
 class DayStrategy:
     kind: str  # "idle", "charge_and_use" or "export"
     verdict: str
+    # Largest of "standby_loss", "efficiency_loss", "wear_cost": what most holds the battery back
+    main_cost: str
+    grid_charging: bool  # the plan buys energy from the grid to store it
     currency: str
     breakdown: StrategyBreakdown
     # Highest average price worth paying to charge / lowest average price worth discharging at
@@ -101,6 +106,24 @@ class DayStrategy:
     carry: MidnightCarry | None
     carry_summary: str
     carried_in: StrategySection | None
+
+
+def plan_stance(
+    result: OptimizationResult, first_period_index: int, periods_today: int
+) -> tuple[str, bool, bool]:
+    """Kind, whether it charges from the grid, and whether tomorrow's prices are in the plan.
+
+    The cheap facts the strategy log watches; explaining the plan costs optimizer runs.
+    """
+    live = result.period_data
+    midnight = periods_today - first_period_index
+    if midnight <= 0:
+        raise ValueError("The plan's horizon does not start today")
+    return (
+        _classify(live),
+        any(p.decision.strategic_intent == "GRID_CHARGING" for p in live),
+        len(live) > midnight,
+    )
 
 
 def build_day_strategy(
@@ -157,6 +180,8 @@ def build_day_strategy(
         verdict=_verdict(
             kind, breakdown, charge_be, discharge_be, alternative, currency
         ),
+        main_cost=_main_cost(breakdown),
+        grid_charging=any(p.decision.strategic_intent == "GRID_CHARGING" for p in live),
         currency=currency,
         breakdown=breakdown,
         break_even_charge_price=charge_be,
@@ -181,6 +206,41 @@ def build_day_strategy(
             live, inputs, battery_settings, midnight, first_period_index, currency
         ),
     )
+
+
+def standby_break_even(
+    result: OptimizationResult, battery_settings: BatterySettings
+) -> float | None:
+    """Highest standby loss (kW) at which the optimizer would still use the battery.
+
+    Bisects over standby_loss_kw, about six optimizer runs; None when even zero
+    standby would leave the battery idle.
+    """
+    inputs = result.input_data
+
+    def uses_battery(standby_kw: float) -> bool:
+        trial = dataclasses.replace(battery_settings, standby_loss_kw=standby_kw)
+        return _classify(_optimize(inputs, trial)) != "idle"
+
+    low, high = 0.0, battery_settings.standby_loss_kw
+    if not uses_battery(low):
+        return None
+    for _ in range(_BISECTIONS):
+        middle = (low + high) / 2
+        if uses_battery(middle):
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def _main_cost(breakdown: StrategyBreakdown) -> str:
+    costs = {
+        "standby_loss": breakdown.standby_loss,
+        "efficiency_loss": breakdown.efficiency_loss,
+        "wear_cost": breakdown.wear_cost,
+    }
+    return max(costs, key=lambda name: costs[name])
 
 
 def _usable(soe: float, battery_settings: BatterySettings) -> float:

@@ -261,3 +261,44 @@ class TestSerializeHaWsDiscovery:
             "read_time_segments",
             "update_time_segment",
         ]
+
+
+class TestSerializeStrategyLog:
+    def _system_with_entries(self, tmp_path):
+        from datetime import timedelta
+
+        from core.bess import day_strategy, time_utils
+        from core.bess.dp_battery_algorithm import optimize_battery_schedule
+        from core.bess.settings import BatterySettings
+        from core.bess.strategy_log import StrategyLogStore
+
+        settings = BatterySettings(min_action_profit_threshold=0.0)
+        result = optimize_battery_schedule(
+            buy_price=[1.0] * 12,
+            sell_price=[0.5] * 12,
+            home_consumption=[0.2] * 12,
+            solar_production=[0.0] * 12,
+            initial_soe=settings.min_soe_kwh,
+            battery_settings=settings,
+            period_duration_hours=0.25,
+        )
+        strategy = day_strategy.build_day_strategy(result, settings, "SEK", 0, 12)
+        store = StrategyLogStore(tmp_path / "log.json")
+        midnight = time_utils.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        for days_ago in (10, 1, 0):
+            store.record_if_warranted(
+                strategy, {"standby_loss_kw": 0.1}, midnight - timedelta(days=days_ago)
+            )
+        system = MagicMock()
+        system.strategy_log_store = store
+        return system
+
+    def test_compact_export_carries_yesterday_and_today(self, tmp_path):
+        aggregator = DebugDataAggregator(self._system_with_entries(tmp_path))
+
+        assert len(aggregator._serialize_strategy_log(compact=True)) == 2
+
+    def test_full_export_carries_everything_retained(self, tmp_path):
+        aggregator = DebugDataAggregator(self._system_with_entries(tmp_path))
+
+        assert len(aggregator._serialize_strategy_log(compact=False)) == 3

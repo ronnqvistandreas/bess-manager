@@ -1,5 +1,6 @@
 """Tests for the day strategy: cached on demand per optimization, served at GET /api/day-strategy."""
 
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -7,11 +8,12 @@ from api import router
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core.bess import battery_system_manager, day_strategy
+from core.bess import battery_system_manager, day_strategy, time_utils
 from core.bess.battery_system_manager import BatterySystemManager
 from core.bess.dp_battery_algorithm import optimize_battery_schedule
 from core.bess.schedule_store import ScheduleStore
 from core.bess.settings import BatterySettings, HomeSettings
+from core.bess.strategy_log import StrategyLogStore
 
 _test_app = FastAPI()
 _test_app.include_router(router)
@@ -146,3 +148,40 @@ def test_endpoint_explains_the_midnight_carry_on_any_length_day(
     assert body["carry"]["servedWindows"]
     assert "tonight for tomorrow" in body["carrySummary"]
     assert len(calls) <= 3
+
+
+def _log_entry_at(store, when, kind="idle"):
+    strategy = day_strategy.build_day_strategy(
+        _optimization_result(BatterySettings(min_action_profit_threshold=0.0)),
+        BatterySettings(min_action_profit_threshold=0.0),
+        "SEK",
+        0,
+        HORIZON,
+    )
+    return store.record_if_warranted(strategy, {"standby_loss_kw": 0.3}, when)
+
+
+def test_strategy_log_endpoint_returns_today_and_yesterday_as_camel_case(
+    tmp_path, monkeypatch
+):
+    store = StrategyLogStore(tmp_path / "log.json")
+    today = time_utils.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    _log_entry_at(store, today - timedelta(days=3))
+    _log_entry_at(store, today - timedelta(days=1))
+    _log_entry_at(store, today)
+    controller = MagicMock()
+    controller.system.is_configured = True
+    controller.system.strategy_log_store = store
+    monkeypatch.setattr("app.bess_controller", controller, raising=False)
+
+    response = _client.get("/api/strategy-log")
+
+    assert response.status_code == 200
+    entries = response.json()["entries"]
+    assert [e["recordedAt"][:10] for e in entries] == [
+        (today - timedelta(days=1)).date().isoformat(),
+        today.date().isoformat(),
+    ]
+    assert entries[1]["reasons"] == ["first_plan_of_day"]
+    assert entries[1]["settings"]["standbyLossKw"] == 0.3
+    assert entries[1]["strategy"]["breakEvenChargePrice"] is not None

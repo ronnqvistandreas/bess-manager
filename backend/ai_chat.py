@@ -82,7 +82,8 @@ You have THREE sources of information:
 1. **Domain knowledge** — provided below (how the system works, key source
    files, how savings are calculated).
 2. **Live system state** — tables of current sensor data, schedules,
-   prediction snapshots, and logs (in "Current System State" below).
+   prediction snapshots, the strategy log (when and why the strategy
+   changed), and logs (in "Current System State" below).
 3. **Source code access** — you have tools to read any source file, search
    the codebase, and list directories.
 
@@ -759,6 +760,7 @@ class AIAnalystService:
             Tuple of (context_markdown, short_summary).
         """
         from core.bess.debug_data_exporter import DebugDataAggregator
+        from core.bess.debug_report_formatter import format_strategy_log_table
 
         try:
             aggregator = DebugDataAggregator(
@@ -910,6 +912,12 @@ class AIAnalystService:
                         f"| {sn.get('predicted_count', 0)} |"
                     )
                 sections.append("\n".join(rows))
+
+            # Strategy log — why the strategy changed (yesterday and today)
+            sections.append(
+                "## Strategy Log (yesterday and today)\n"
+                + format_strategy_log_table(export.strategy_log)
+            )
 
             # Logs — key events only, capped
             if (

@@ -3,10 +3,12 @@ Complete replacement for battery_system.py that preserves ALL functionality.
 
 """
 
+import dataclasses
 import json
 import logging
 import os
 import statistics
+import threading
 import traceback
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
@@ -15,7 +17,12 @@ from . import time_utils
 from .battery_responsiveness_monitor import BatteryResponsivenessMonitor
 from .daily_savings_store import DailySavingsStore, build_daily_savings_record
 from .daily_view_builder import DailyView, DailyViewBuilder
-from .day_strategy import DayStrategy, build_day_strategy
+from .day_strategy import (
+    DayStrategy,
+    build_day_strategy,
+    plan_stance,
+    standby_break_even,
+)
 from .day_type import is_weekend_day
 from .dp_battery_algorithm import (
     OptimizationResult,
@@ -59,6 +66,7 @@ from .settings import (
 )
 from .solax_controller import SolaxController
 from .solax_modbus_growatt_controller import SolaxModbusGrowattController
+from .strategy_log import StrategyLogStore
 from .time_utils import (
     format_period,
     get_period_count,
@@ -112,6 +120,7 @@ class BatterySystemManager:
         self.historical_store = HistoricalDataStore(self.battery_settings)
         self.schedule_store = ScheduleStore()
         self.prediction_snapshot_store = PredictionSnapshotStore()
+        self.strategy_log_store = StrategyLogStore()
         self.daily_savings_store = DailySavingsStore()
 
         # Initialize specialized components
@@ -620,6 +629,10 @@ class BatterySystemManager:
                 )
 
             self.log_battery_schedule(current_period)
+
+            # After the inverter is controlled, so explaining never delays control
+            if not prepare_next_day:
+                self._record_strategy_log_entry(optimization_result)
             return True
 
         except Exception as e:
@@ -641,6 +654,63 @@ class BatterySystemManager:
         self._inverter_controller.log_detailed_schedule(
             "=== GROWATT DETAILED SCHEDULE ==="
         )
+
+    def _record_strategy_log_entry(
+        self, optimization_result: OptimizationResult
+    ) -> None:
+        """Log the plan's explanation when the strategy changed or at an anchor."""
+        try:
+            latest = self.schedule_store.get_latest_schedule()
+            if latest is None:
+                raise ValueError("No optimization result available yet")
+            kind, grid_charging, tomorrow_prices_available = plan_stance(
+                latest.optimization_result,
+                latest.optimization_period,
+                get_period_count(time_utils.today()),
+            )
+            settings = self._strategy_log_settings()
+            now = time_utils.now()
+            if not self.strategy_log_store.is_warranted(
+                kind, grid_charging, tomorrow_prices_available, settings, now
+            ):
+                return
+            entry = self.strategy_log_store.record_if_warranted(
+                self.get_day_strategy(), settings, now
+            )
+        except Exception as e:
+            logger.warning("Failed to record strategy log entry: %s", e)
+            return
+
+        if entry is not None and entry.standby_break_even_pending:
+            threading.Thread(
+                target=self._search_standby_break_even,
+                args=(
+                    entry.id,
+                    optimization_result,
+                    dataclasses.replace(self.battery_settings),
+                ),
+                daemon=True,
+            ).start()
+
+    def _search_standby_break_even(
+        self,
+        entry_id: str,
+        optimization_result: OptimizationResult,
+        battery_settings: BatterySettings,
+    ) -> None:
+        try:
+            value = standby_break_even(optimization_result, battery_settings)
+        except Exception as e:
+            logger.warning("Standby break-even search failed: %s", e)
+            value = None
+        self.strategy_log_store.set_standby_break_even(entry_id, value)
+
+    def _strategy_log_settings(self) -> dict[str, Any]:
+        """Settings that shape the plan, as shown beside each strategy log entry."""
+        battery = dataclasses.asdict(self.battery_settings)
+        for derived in ("min_soe_kwh", "max_soe_kwh", "reserved_capacity"):
+            del battery[derived]
+        return {**battery, **dataclasses.asdict(self.price_settings)}
 
     def _capture_prediction_snapshot(
         self,
