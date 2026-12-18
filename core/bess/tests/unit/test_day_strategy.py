@@ -1,5 +1,7 @@
 """Day strategy: why the plan buys, sells or stays idle, and how far each choice is from flipping."""
 
+import dataclasses
+
 import pytest
 
 from core.bess import day_strategy, time_utils
@@ -96,6 +98,19 @@ def test_idle_day_shows_what_one_forced_cycle_would_lose():
     assert strategy.breakdown.net < 0
     assert strategy.break_even_charge_price < 1.0
     assert strategy.break_even_discharge_price > 1.0
+
+
+def test_idle_day_with_falling_prices_still_shows_what_a_cycle_would_lose():
+    settings = dataclasses.replace(_settings(), standby_loss_kw=0.3)
+    buy = [2.0 - 0.02 * t for t in range(HORIZON)]
+    result = _plan(settings, buy, [p * 0.5 for p in buy], settings.min_soe_kwh)
+    assert {p.decision.strategic_intent for p in result.period_data} == {"IDLE"}
+
+    strategy = build_day_strategy(result, settings, "SEK")
+
+    assert strategy.kind == "idle"
+    assert strategy.breakdown.net < 0
+    assert strategy.alternative.cost_difference > 0
 
 
 def test_export_day_compares_with_the_plan_that_never_sells():

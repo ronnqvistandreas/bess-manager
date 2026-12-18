@@ -560,7 +560,7 @@ def _forced_cycle_plan(
         usable / (battery_settings.max_discharge_power_kw * PERIOD_HOURS)
     )
 
-    discharge = sorted(range(len(buy)), key=lambda t: (-buy[t], -t))[
+    discharge = sorted(range(1, len(buy)), key=lambda t: (-buy[t], -t))[
         :discharge_periods_needed
     ]
     energy_out = min(usable, sum(net_load[t] for t in discharge))
